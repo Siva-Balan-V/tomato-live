@@ -4,12 +4,15 @@ from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.core.readiness import check_postgresql, check_redis
-from app.modules import auth, dispatch, orders, payments, riders, support, tracking, users
+from app.modules import auth, dispatch, orders, payments, riders, restaurants, support, tracking, users
 
 app = FastAPI(title=settings.app_name, debug=settings.debug)
 
 for module in (auth, users, orders, payments, riders, dispatch, tracking, support):
     app.include_router(module.router)
+
+app.include_router(restaurants.router)
+app.include_router(restaurants.admin_router)
 
 
 @app.exception_handler(AppError)

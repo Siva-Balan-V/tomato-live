@@ -27,6 +27,11 @@ class ForbiddenError(AppError):
     detail = "Forbidden"
 
 
+class InvalidRequestError(AppError):
+    status_code = 422
+    detail = "Invalid request"
+
+
 class InsufficientFundsError(AppError):
     status_code = 402
     detail = "Insufficient funds"

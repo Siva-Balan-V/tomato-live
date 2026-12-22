@@ -67,7 +67,12 @@ def db_session(migrated_test_db: str):
     db = TestingSessionLocal()
     try:
         # clean tables for isolation while keeping schema
-        db.execute(text("TRUNCATE TABLE users RESTART IDENTITY CASCADE"))
+        db.execute(
+            text(
+                "TRUNCATE TABLE order_idempotency_keys, order_status_history, order_items, "
+                "orders, menu_items, restaurants, users RESTART IDENTITY CASCADE"
+            )
+        )
         db.commit()
         yield db
     finally:
@@ -88,3 +93,35 @@ def client(db_session):
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+
+
+@pytest.fixture()
+def isolated_engine(migrated_test_db: str):
+    engine = create_engine(migrated_test_db, pool_pre_ping=True, pool_size=10, max_overflow=10)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture()
+def make_client(isolated_engine):
+    clients = []
+
+    def factory():
+        Session = sessionmaker(autocommit=False, autoflush=False, bind=isolated_engine)
+
+        def override_get_db():
+            db = Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        c = TestClient(app)
+        clients.append(c)
+        return c
+
+    yield factory
+    app.dependency_overrides.clear()
+    for c in clients:
+        c.close()

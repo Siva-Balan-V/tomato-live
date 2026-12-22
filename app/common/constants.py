@@ -2,20 +2,18 @@ from enum import Enum
 
 
 class OrderStatus(str, Enum):
-    CREATED = "created"
-    PAID = "paid"
-    DISPATCHED = "dispatched"
-    PICKED_UP = "picked_up"
-    DELIVERED = "delivered"
-    CANCELLED = "cancelled"
+    PLACED = "PLACED"
+    ACCEPTED = "ACCEPTED"
+    READY = "READY"
+    PICKED_UP = "PICKED_UP"
+    DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
 
 
 class PaymentStatus(str, Enum):
-    PENDING = "pending"
-    AUTHORIZED = "authorized"
-    CAPTURED = "captured"
-    REFUNDED = "refunded"
-    FAILED = "failed"
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
 
 
 class RiderStatus(str, Enum):

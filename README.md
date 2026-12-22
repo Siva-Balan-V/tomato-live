@@ -6,16 +6,17 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 
 - **M1 (complete):** FastAPI scaffold, PostgreSQL/Redis config, Alembic bootstrap, `/health` and `/ready`, Docker Compose, baseline tests.
 - **M2 (complete):** User model + Alembic migration, customer registration/login, JWT auth, `/api/auth/me`, role-based authorization dependencies, unit + real PostgreSQL integration tests.
+- **M3 (complete):** Restaurant/menu domain, controlled admin restaurant provisioning, order/order-item/history/idempotency models, idempotent `POST /api/orders`, authorized `GET /api/orders/{id}`, strict state-machine `POST /api/orders/{id}/status`, migrations, unit + real PostgreSQL integration/concurrency tests.
 
 ## Architecture
 
 - `app/core` – settings, security utilities, auth dependencies, exceptions, readiness checks, shared dependencies
 - `app/database` – SQLAlchemy engine/session/base and Alembic migrations
-- `app/modules` – feature modules (`auth`, `users`, orders, payments, riders, dispatch, tracking, support)
+- `app/modules` – feature modules (`auth`, `users`, `restaurants`, `orders`, `payments`, `riders`, `dispatch`, `tracking`, `support`)
 - `app/workers` – Celery app and background tasks
 - `app/common` – shared schemas and constants
-- `tests` – unit/integration/concurrency/evaluation test suites
-- `scripts` – local simulation helpers
+- `tests` – unit/integration/migration/query-budget test suites
+- `scripts` – admin bootstrap CLI and local simulation helpers
 
 ## Tech stack
 
@@ -203,6 +204,228 @@ Response (`200`):
 4. Click **Authorize** and enter the JWT token (Bearer scheme).
 5. Call `GET /api/auth/me`.
 
+## Restaurant and order architecture (M3)
+
+### Entity relationships
+
+One `users` row may own at most one restaurant (`restaurants.owner_id` is unique). A restaurant has many `menu_items`. A customer has many `orders`; each order belongs to exactly one restaurant, has many `order_items` (snapshots of name/price), many `order_status_history` rows, and at most one `order_idempotency_keys` record per `(customer_id, key, operation)`. Historical rows use `ON DELETE RESTRICT`; restaurants are never hard-deleted while referenced by orders.
+
+```mermaid
+erDiagram
+    users ||--o| restaurants : owns
+    restaurants ||--o{ menu_items : offers
+    users ||--o{ orders : places
+    restaurants ||--o{ orders : receives
+    orders ||--|{ order_items : contains
+    menu_items ||--o{ order_items : snapshots
+    orders ||--|{ order_status_history : records
+    users ||--o{ order_status_history : changes
+    orders ||--o{ order_idempotency_keys : deduplicates
+    users ||--o{ order_idempotency_keys : scopes
+```
+
+### User-role permissions
+
+| Role | Permissions |
+| --- | --- |
+| `customer` | Discover active restaurants/menu, create orders, read own orders, cancel own `PLACED` orders |
+| `restaurant` | Manage only own restaurant/menu, read own restaurant's orders, accept paid `PLACED` orders, mark `ACCEPTED` orders `READY`, cancel `PLACED`/`ACCEPTED` orders |
+| `admin` | Bootstrap/provision restaurant accounts, view all restaurants/orders (including inactive), deactivate restaurants, cancel `PLACED`/`ACCEPTED` orders |
+| `rider` | No arbitrary order access or status updates in M3; assignment-aware access arrives with dispatch |
+
+Admins do **not** bypass payment confirmation or state-machine rules (cannot accept or mark ready).
+
+### Admin bootstrap and restaurant provisioning
+
+No admin is created on startup and no public admin registration exists. Bootstrap the initial admin explicitly with the CLI, supplying credentials via environment variables or secure interactive input:
+
+```bash
+ADMIN_EMAIL=admin@example.com \
+ADMIN_FULL_NAME="Platform Admin" \
+ADMIN_PASSWORD="UseAStrongPassword" \
+.venv/bin/python scripts/bootstrap_admin.py
+```
+
+Then authenticate and provision a restaurant owner + profile transactionally:
+
+```http
+POST /api/admin/restaurants
+Authorization: Bearer <admin_jwt>
+```
+
+```json
+{
+  "full_name": "Owner Name",
+  "email": "owner@restaurant.com",
+  "password": "SecurePassword123",
+  "name": "Tasty Kitchen",
+  "description": "Fresh food",
+  "address": "12 Main Street",
+  "latitude": 11.0168,
+  "longitude": 76.9558
+}
+```
+
+Returns `201` with public restaurant fields only (never `owner_id`, password, or password hash). Duplicate email or owner returns `409`. Public `POST /api/auth/register` remains customer-only.
+
+### Restaurant and menu APIs
+
+All require `Authorization: Bearer <jwt>`. Collection endpoints are bounded (`limit` max `100`; menu `limit` max `100`).
+
+| Endpoint | Role | Notes |
+| --- | --- | --- |
+| `GET /api/restaurants` | Any active user | Active restaurants only; admin may set `include_inactive=true` |
+| `GET /api/restaurants/{id}` | Any active user | Owner/admin may view inactive; others get `404` |
+| `GET /api/restaurants/{id}/menu` | Any active user | Customers see active+available items; owner/admin also see unavailable items |
+| `PATCH /api/restaurants/{id}` | Owner or admin | Owner may edit details/`is_open`; only admin may change `is_active` |
+| `POST /api/restaurants/{id}/menu` | Owner or admin | Creates menu item (`price > 0`) |
+| `PATCH /api/restaurants/{id}/menu/{item_id}` | Owner or admin | Supports soft deactivation (`is_active=false`) and availability toggles |
+
+Coordinates: `latitude` in `[-90, 90]`, `longitude` in `[-180, 180]`, stored as `NUMERIC(9,6)`.
+
+### Monetary representation and delivery-fee policy
+
+- Currency: `USD` (`currency: "USD"` on orders).
+- Storage: PostgreSQL `NUMERIC(12,2)` for order totals and `NUMERIC(10,2)` for item prices; Python `Decimal` for all arithmetic.
+- API serialization: JSON numbers with two-decimal precision (e.g. `23.5` for `$23.50`). Clients should parse with decimal-aware tooling for exact accounting.
+- M3 delivery fee: flat `$2.50` per order; no surge or dynamic pricing.
+- `total = subtotal + delivery_fee` is enforced by a PostgreSQL check constraint.
+- `order_items` store `item_name`, `unit_price`, and `line_total` snapshots; later menu price changes never alter historical orders.
+
+### Order-creation API
+
+```http
+POST /api/orders
+Authorization: Bearer <customer_jwt>
+Idempotency-Key: checkout-9a8b7c6d
+```
+
+```json
+{
+  "restaurant_id": "restaurant-uuid",
+  "items": [
+    {"menu_item_id": "menu-item-uuid", "quantity": 2},
+    {"menu_item_id": "other-menu-item-uuid", "quantity": 1}
+  ],
+  "delivery_address": "Example delivery address",
+  "delivery_latitude": 11.0168,
+  "delivery_longitude": 76.9558
+}
+```
+
+Response (`201`) contains `id`, `status` (`PLACED`), `payment_status` (`PENDING`), `subtotal`, `delivery_fee`, `total`, `currency`, items with snapshots, and initial `status_history` (`previous_status: null`, `new_status: "PLACED"`). Extra client fields (`status`, `payment_status`, `customer_id`, `total`, `subtotal`) are rejected with `422`. Constraints: 1–50 item lines, quantity 1–20 per line; duplicate `menu_item_id` entries are normalized into one line with summed quantity (combined quantity > 20 is `422`).
+
+Validation includes active/open restaurant, item existence, same-restaurant ownership, item availability, and coordinate ranges. Errors use `401` (unauthenticated), `403` (non-customer), `404` (restaurant/menu item missing), `409` (closed/inactive restaurant, unavailable/cross-restaurant item, idempotency conflict), and `422` (payload/header validation).
+
+### Idempotency-Key behavior
+
+- Required header for `POST /api/orders`: `Idempotency-Key`, 8–128 chars matching `^[A-Za-z0-9._:-]+$`.
+- Scope: `(customer_id, key, operation="create_order")` backed by `order_idempotency_keys` with a unique constraint.
+- Fingerprint: SHA-256 of canonical JSON containing version, operation, customer id, restaurant id, sorted normalized `(menu_item_id, quantity)` pairs, trimmed address, quantized coordinates, and currency. Object key order, item order, duplicate-item grouping, address whitespace, and coordinate formatting are normalized. No volatile timestamps are hashed.
+- Replay: same customer + key + equivalent request returns the original `201` response snapshot (even if menu prices later change) without creating extra rows.
+- Conflict: same customer + key + different fingerprint returns `409` without modifying the original order. Different customers may reuse the same key independently.
+- Concurrency: two concurrent requests with the same key race on the unique constraint; one commits the order/items/history/idempotency row, the other either replays the committed snapshot (equivalent) or receives `409` (conflicting). A failed transaction rolls back all records, allowing a safe retry.
+
+### Order retrieval API
+
+```http
+GET /api/orders/{order_id}
+Authorization: Bearer <jwt>
+```
+
+Returns `id`, `status`, `total`, `payment_status`, monetary breakdown, delivery details, `items`, lifecycle timestamps, and `status_history`. Unauthorized access returns `404` consistently (prevents ID enumeration); riders cannot read arbitrary orders until assignment exists.
+
+### Order status API and state machine
+
+```http
+POST /api/orders/{order_id}/status
+Authorization: Bearer <jwt>
+```
+
+```json
+{"status": "ACCEPTED"}
+```
+
+For cancellations:
+
+```json
+{"status": "CANCELLED", "reason": "Customer requested cancellation"}
+```
+
+| Transition | Required actor | Conditions |
+| --- | --- | --- |
+| `PLACED → ACCEPTED` | Owning restaurant | `payment_status = SUCCEEDED`; sets `accepted_at` |
+| `PLACED → CANCELLED` | Owning customer, owning restaurant, admin | Non-empty `reason`; sets `cancelled_at` |
+| `ACCEPTED → READY` | Owning restaurant | Sets `ready_at` |
+| `ACCEPTED → CANCELLED` | Owning restaurant, admin | Non-empty `reason`; customer cannot cancel after acceptance |
+| `READY → PICKED_UP` | Assigned rider only | Structurally validated; blocked on public API until dispatch assignment exists |
+| `PICKED_UP → DELIVERED` | Assigned rider only | Structurally validated; blocked on public API until dispatch assignment exists |
+
+`DELIVERED` and `CANCELLED` are terminal; cancellation after pickup is rejected. Repeated same-state requests return `409` with no duplicate history. Invalid or stale transitions return `409`; unauthorized actor actions return `403`; missing resource returns `404`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PLACED
+    PLACED --> ACCEPTED: owning restaurant, paid
+    PLACED --> CANCELLED: customer / restaurant / admin, reason
+    ACCEPTED --> READY: owning restaurant
+    ACCEPTED --> CANCELLED: restaurant / admin, reason
+    READY --> PICKED_UP: assigned rider only (M4/M5)
+    PICKED_UP --> DELIVERED: assigned rider only (M4/M5)
+    ACCEPTED --> [*]
+    DELIVERED --> [*]
+    CANCELLED --> [*]
+```
+
+### Payment-status separation and cancellation policy
+
+`payment_status` (`PENDING`, `SUCCEEDED`, `FAILED`) is independent of `status`. Orders are created `PENDING`; there is no insecure mark-paid endpoint and no webhook processing in M3. M4 will introduce verified payment confirmation. Cancellations of paid orders preserve `payment_status = SUCCEEDED` and the payment record; refund execution and a future refund state belong to M4 (no false `REFUNDED` status is set).
+
+### Transactions, concurrency, and future boundaries
+
+- Order creation uses one PostgreSQL transaction: idempotency check, `SELECT ... FOR UPDATE` on the restaurant and requested menu items (sorted by id), server-side price calculation, inserts for order/items/initial history/idempotency record, commit.
+- Status updates use `SELECT ... FOR UPDATE` on the order row, validate state inside the transaction, update status/timestamps, insert one history row, commit. No Python in-memory locks are used.
+- PostgreSQL remains authoritative for order and payment state. No queue publishing or Celery tasks run inside order creation; M4/M5 will add a transactional outbox for verified payment and dispatch events.
+
+### Migration instructions
+
+```bash
+alembic upgrade head
+alembic current
+alembic check
+```
+
+The M3 revision `1e79fbb95ac9` revises `c1cac69edaa3`; it creates `order_status`/`payment_status` enums, `restaurants`, `menu_items`, `orders`, `order_items`, `order_status_history`, `order_idempotency_keys`, foreign keys, unique/check constraints, and indexes. Upgrade/downgrade/re-upgrade is tested in an isolated `tomato_live_test` database; never run destructive migration tests against development data.
+
+### Testing instructions
+
+```bash
+pytest -q
+pytest -q tests/unit
+pytest -q tests/integration
+```
+
+Unit tests use SQLite/in-memory or pure functions and need no PostgreSQL/Redis. Integration tests use a real PostgreSQL `tomato_live_test` database created from configured credentials and migrated/downgraded with Alembic; they include concurrent idempotency, concurrent status-transition, migration, and bounded query-count checks.
+
+### Docker verification
+
+```bash
+docker compose config --quiet
+docker compose up -d --build api worker
+docker compose exec -T api alembic current
+curl http://localhost:8000/health
+curl http://localhost:8000/ready
+curl http://localhost:8000/docs
+curl http://localhost:8000/openapi.json
+```
+
+### Known limitations and next integration points
+
+- No payment provider, webhook verification, or refunds (M4).
+- No rider assignment, dispatch algorithm, offer expiry, ETA, or live tracking (M5/M6).
+- No order-listing endpoints, cancellations after acceptance by customers, or administrative status overrides beyond the documented rules.
+- No load/throughput claims; 50,000 orders/day readiness is addressed via indexing, bounded queries, short transactions, and database-level concurrency control, not a full load simulation.
+
 ## Health and readiness
 
 - `GET /health` – liveness (app process is up). Returns `200` with `{"status":"ok"}`.
@@ -214,7 +437,7 @@ Response (`200`):
 pytest -q
 ```
 
-Integration auth tests use a real PostgreSQL test database (`tomato_live_test`) created from the configured local DB connection and migrated with Alembic. Unit tests do not require PostgreSQL/Redis services.
+Auth, restaurant/menu, order creation/idempotency, retrieval, state-machine, migration, concurrency, and query-budget integration tests use a real PostgreSQL test database (`tomato_live_test`) created from the configured local DB connection and migrated with Alembic. Unit tests do not require PostgreSQL/Redis services.
 
 ## Useful endpoints
 
