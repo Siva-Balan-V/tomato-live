@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.exceptions import AppError
+from app.core.readiness import check_postgresql, check_redis
 from app.modules import auth, dispatch, orders, payments, riders, support, tracking, users
 
 app = FastAPI(title=settings.app_name, debug=settings.debug)
@@ -19,3 +20,16 @@ async def app_error_handler(request, exc: AppError) -> JSONResponse:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready() -> JSONResponse:
+    services = {
+        "postgresql": "healthy" if check_postgresql() else "unhealthy",
+        "redis": "healthy" if check_redis() else "unhealthy",
+    }
+    is_ready = all(status == "healthy" for status in services.values())
+    return JSONResponse(
+        status_code=200 if is_ready else 503,
+        content={"status": "ready" if is_ready else "not_ready", "services": services},
+    )
