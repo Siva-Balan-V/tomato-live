@@ -2,19 +2,16 @@
 
 Food delivery backend foundation (modular monolith) for orders, payments, riders, dispatch, tracking, and support.
 
-## Current status (M1 foundation)
+## Current status
 
-- FastAPI application scaffold with module routers registered (no business endpoints yet)
-- PostgreSQL + Redis connectivity configuration
-- Alembic migration scaffold (no domain models/migrations yet)
-- Liveness and readiness endpoints
-- Baseline pytest checks
+- **M1 (complete):** FastAPI scaffold, PostgreSQL/Redis config, Alembic bootstrap, `/health` and `/ready`, Docker Compose, baseline tests.
+- **M2 (complete):** User model + Alembic migration, customer registration/login, JWT auth, `/api/auth/me`, role-based authorization dependencies, unit + real PostgreSQL integration tests.
 
 ## Architecture
 
-- `app/core` – settings, security utilities, exceptions, readiness checks, shared dependencies
+- `app/core` – settings, security utilities, auth dependencies, exceptions, readiness checks, shared dependencies
 - `app/database` – SQLAlchemy engine/session/base and Alembic migrations
-- `app/modules` – feature modules (auth, users, orders, payments, riders, dispatch, tracking, support)
+- `app/modules` – feature modules (`auth`, `users`, orders, payments, riders, dispatch, tracking, support)
 - `app/workers` – Celery app and background tasks
 - `app/common` – shared schemas and constants
 - `tests` – unit/integration/concurrency/evaluation test suites
@@ -29,6 +26,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - Redis 7
 - Celery
 - Pydantic Settings
+- JWT (`python-jose`) + Passlib/bcrypt
 - Pytest
 
 ## Prerequisites
@@ -102,11 +100,108 @@ alembic current
 alembic upgrade head
 ```
 
-Create a migration after models are added (future milestones):
+Create a migration after models are added:
 
 ```bash
 alembic revision --autogenerate -m "describe change"
 ```
+
+## Authentication (M2)
+
+### Roles
+
+- `customer` (public self-registration)
+- `restaurant`
+- `rider`
+- `admin`
+
+Public registration always creates a `customer` account. Privileged roles are not assignable via public registration.
+
+### Endpoints
+
+#### `POST /api/auth/register` (public)
+
+Request:
+
+```json
+{
+  "full_name": "Test Customer",
+  "email": "customer@example.com",
+  "password": "SecurePassword123"
+}
+```
+
+Response (`201`):
+
+```json
+{
+  "user": {
+    "id": "uuid",
+    "full_name": "Test Customer",
+    "email": "customer@example.com",
+    "role": "customer",
+    "is_active": true,
+    "created_at": "...",
+    "updated_at": "..."
+  }
+}
+```
+
+Notes: email is normalized (trimmed/lowercased), password is hashed, duplicate emails return `409`.
+
+#### `POST /api/auth/login` (public)
+
+Request:
+
+```json
+{
+  "email": "customer@example.com",
+  "password": "SecurePassword123"
+}
+```
+
+Response (`200`):
+
+```json
+{
+  "access_token": "<jwt>",
+  "token_type": "bearer"
+}
+```
+
+Notes: invalid credentials return `401` with a generic message; inactive accounts are rejected.
+
+#### `GET /api/auth/me` (Bearer JWT required)
+
+Header:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Response (`200`):
+
+```json
+{
+  "user": {
+    "id": "uuid",
+    "full_name": "Test Customer",
+    "email": "customer@example.com",
+    "role": "customer",
+    "is_active": true,
+    "created_at": "...",
+    "updated_at": "..."
+  }
+}
+```
+
+### Using JWT in Swagger
+
+1. Open `http://localhost:8000/docs`.
+2. Call `POST /api/auth/register` (or login if already registered).
+3. Call `POST /api/auth/login` and copy `access_token`.
+4. Click **Authorize** and enter the JWT token (Bearer scheme).
+5. Call `GET /api/auth/me`.
 
 ## Health and readiness
 
@@ -119,9 +214,11 @@ alembic revision --autogenerate -m "describe change"
 pytest -q
 ```
 
+Integration auth tests use a real PostgreSQL test database (`tomato_live_test`) created from the configured local DB connection and migrated with Alembic. Unit tests do not require PostgreSQL/Redis services.
+
 ## Useful endpoints
 
-- API root docs: `http://localhost:8000/docs`
+- API docs: `http://localhost:8000/docs`
 - OpenAPI: `http://localhost:8000/openapi.json`
 - Health: `http://localhost:8000/health`
 - Readiness: `http://localhost:8000/ready`
