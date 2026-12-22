@@ -26,5 +26,6 @@ class RiderStatus(str, Enum):
 
 class UserRole(str, Enum):
     CUSTOMER = "customer"
+    RESTAURANT = "restaurant"
     RIDER = "rider"
     ADMIN = "admin"
