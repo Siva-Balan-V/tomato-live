@@ -10,9 +10,9 @@ M1–M3 prioritize correctness, data integrity, and clear boundaries over premat
 
 ```mermaid
 flowchart LR
-    C[Client / Admin CLI] -->|HTTP JSON| API[FastAPI app]
+    C[Client / Admin CLI] -->|HTTP JSON and SSE| API[FastAPI app]
     API -->|SQLAlchemy / psycopg| PG[(PostgreSQL)]
-    API -->|readiness and rider location| R[(Redis)]
+    API -->|readiness, rider location, tracking hints| R[(Redis)]
     Relay[Outbox relay] -->|claim, reconcile, record publish outcome| PG
     Relay -->|publish due Celery tasks| R
     W[Celery worker] -->|consume tasks and search GEO| R
@@ -23,7 +23,7 @@ flowchart LR
 |---|---|---|
 | FastAPI API (`app.main`) | HTTP routing, auth, validation, domain orchestration | Active |
 | PostgreSQL | Durable source of truth, constraints, transactions, locks | Active |
-| Redis | Rider location/freshness and Celery broker/backend | Active |
+| Redis | Rider location/freshness, best-effort tracking hints, and Celery broker/backend | Active |
 | Celery worker | Dispatch search and offer expiration | M6 |
 | Outbox relay | Publish due dispatch events and reconcile overdue workflows | M6 |
 | Admin CLI (`scripts/bootstrap_admin.py`) | Controlled initial admin creation | Active |
@@ -41,7 +41,8 @@ app/
     restaurants/ provisioning, restaurant/menu APIs
     orders/     order models/schemas/service/state machine/router
     payments|riders|dispatch  payment, rider presence, dispatch workflows
-    tracking|support          future milestones
+    tracking/   customer SSE snapshots, ETA, Redis Pub/Sub fanout
+    support/    future milestone
   workers/      Celery app/tasks and outbox relay
 scripts/        bootstrap_admin.py
 tests/          unit + integration (real PostgreSQL)
@@ -311,7 +312,7 @@ Cancellation reconciliation:
 - Concurrent payment and cancellation serialize on the `orders` row lock.
 - No actual refund execution exists; `refund_required` is a durable reconciliation flag only.
 
-## 8. API Surface (through M6)
+## 8. API Surface (through M7)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -331,6 +332,7 @@ Cancellation reconciliation:
 | PATCH | `/api/restaurants/{id}/menu/{item_id}` | owner/admin | Update/deactivate menu item |
 | POST | `/api/orders` | customer + `Idempotency-Key` | Create order |
 | GET | `/api/orders/{order_id}` | bearer | Read order (authorized) |
+| GET | `/api/orders/{order_id}/track` | owning customer | Stream current tracking snapshots (SSE) |
 | POST | `/api/orders/{order_id}/status` | bearer | Transition order status |
 | POST | `/api/payments/webhook` | `X-Signature` HMAC | Verify and process provider payment webhook |
 | GET | `/api/riders/me` | rider | Own rider profile |
@@ -369,6 +371,26 @@ flowchart LR
 
 **Relay and recovery.** The `outbox-relay` process polls PostgreSQL for due events and expired claims. It claims a bounded batch using row locks and leases, commits before broker I/O, renews a live lease before sending, and records the outcome only for the matching claim token. Publish failures return to pending with bounded backoff. A crash after broker send but before recording success can cause duplicate delivery; worker state and time checks make stale or duplicate tasks safe. The relay also runs reconciliation on startup and roughly every 30 seconds, resolving overdue offers and recovering stalled due work. Neither polling nor reconciliation changes the exact offer acceptance deadline.
 
+### 8.3 Live Order Tracking (M7)
+
+**Read path and privacy.** The stream is a projection of existing state; no new tables or migrations. The API validates the header JWT and uses its subject to look up the active customer and owned order on each snapshot read. One bounded PostgreSQL query loads the order, payment status, restaurant coordinates, and relevant assignment. The database session closes before the Redis read or stream send; an open connection does not hold a database session. For a nonterminal order with a current assignment, the API reads the rider location hash, whose coordinates and server timestamp come from the same write. Only fresh rider coordinates are serialized. Pickup/dropoff coordinates and internal lifecycle timestamps are used to build the snapshot and estimate but are not serialized as separate fields. No Redis location read is needed for an unassigned or terminal order. See the [API contract](api-contracts.md#12-live-order-tracking-m7) for the payload and errors.
+
+**Refresh and fanout.** Order status changes, payment confirmation, and offer acceptance publish order-ID hints after commit; stored location pings can publish rider-ID hints after the Redis write. These are best-effort Redis Pub/Sub messages (`order:<uuid>` or `rider:<uuid>` on `<prefix>:tracking:changes`), not event payloads or outbox entries. Each API process runs one listener and indexes its own connections by order and assigned rider. Hints wake the matching streams to re-read state; one wake flag per connection coalesces bursts, and identical serialized snapshots are suppressed. Periodic refreshes catch missed hints, stale locations, and access changes. Redis loss can remove live location from a snapshot without preventing PostgreSQL order updates from appearing. There is no cursor or replay on reconnect.
+
+**ETA.** Use Haversine distance with Earth radius `6371.0088` km. Before pickup, sum rider → restaurant and restaurant → delivery distances. Once the order or assignment is `PICKED_UP`, use only rider → delivery. Convert to seconds with `ceil(distance_km * road_factor * 3600 / speed_kmh)`. A nonterminal estimate needs a fresh rider position and the coordinates for the applicable legs; otherwise it is `null`. `DELIVERED` reports `0`, and `CANCELLED` reports `null`. This is a fixed-speed heuristic without routing, traffic, prep time, or a ticking countdown.
+
+| Setting | Default | Meaning |
+|---|---:|---|
+| `TRACKING_SPEED_KMH` | 25 | Assumed speed (`0 < speed <= 150`) |
+| `TRACKING_ROAD_FACTOR` | 1.25 | Distance multiplier (`1` to `5`) |
+| `TRACKING_REFRESH_SECONDS` | 5 | Fallback refresh interval (`0 < interval <= 60`) |
+| `TRACKING_HEARTBEAT_SECONDS` | 15 | Idle SSE comment interval (`0 < interval <= 60`) |
+| `RIDER_LOCATION_TTL_SECONDS` | 60 | Hide location once the ping age reaches this threshold |
+
+**Internal snapshot.** `app.modules.tracking.service.load_snapshot(order_id, customer_id)` returns a `TrackingSnapshot` without opening an SSE stream. Pass the authenticated customer's ID; the service enforces ownership and active customer status. Async callers must run the synchronous read in a worker thread. Internal lifecycle timestamps are available as model attributes, not public SSE fields.
+
+**Stream limits.** ASGI sends have a 10-second timeout, shortened for event payloads by the JWT's remaining lifetime. Subscriptions are removed when the stream ends or the client disconnects. JWT expiry and terminal orders end the stream. Each connection still performs its own reads; there is no application-level cap on stream count or tracking rate limit. Deploy with proxy buffering disabled and idle timeouts that allow heartbeats. No stream capacity or production latency target has been verified.
+
 ## 9. Observability, Testing, and Verification
 
 ### Testing layers
@@ -397,5 +419,5 @@ flowchart LR
 
 - **M4 Payments (complete):** payment records, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation flag.
 - **M5.1 Rider location/availability (complete):** rider profiles/provisioning, availability, Redis GEO freshness, and an internal nearby lookup.
-- **M6 Dispatch (verified in the worktree):** asynchronous search, expiring rider offers, capacity-aware assignment, and assigned-rider fulfillment.
-- **M7 Tracking/hardening:** location-ingestion history if needed, ETA, customer timeline/read models, rate limiting, load tests, observability metrics/tracing.
+- **M6 Dispatch (complete):** asynchronous search, expiring rider offers, capacity-aware assignment, and assigned-rider fulfillment.
+- **After the M7 tracking slice:** durable timeline or location history if needed, rate limiting, load tests, and observability metrics/tracing.

@@ -33,6 +33,7 @@ from app.modules.orders.state_machine import (
 from app.modules.payments.models import Payment
 from app.modules.restaurants.models import MenuItem, Restaurant
 from app.modules.restaurants.service import COORDINATE_QUANT, MONEY_QUANT, to_decimal_coordinate
+from app.modules.tracking.notifications import notify_order_changed
 from app.modules.users.models import User
 
 CURRENCY = "USD"
@@ -339,6 +340,7 @@ def transition_order(
         )
         db.add(history)
         db.commit()
+        notify_order_changed(order_id)
         db.refresh(order)
         return order
     except Exception:

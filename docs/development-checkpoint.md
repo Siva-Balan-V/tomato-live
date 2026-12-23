@@ -1,8 +1,16 @@
 # Development checkpoint
 
-Current milestone: M6 dispatch. M5 commit: `9c3576d`. Live database at takeover: `bee48ccbfa50`; source migration head: `a7f3d91c0b42`.
+Current milestone: M7 live order tracking and ETA, verified. M6 is committed at `1b06aaa`. Alembic remains at `a7f3d91c0b42` (single head, no drift); M7 adds no migration.
 
-## Takeover matrix
+## M7 verification
+
+- M6 baseline: 208 passed. Initial M7 verification: 232 passed, 0 failed, 0 skipped. Final review added a regression test for JWT expiry under response backpressure. The rebuilt Docker image without a source bind mount passed 233 tests, 0 failed, 0 skipped, with 1 reported warning in 165.19 seconds.
+- Real Uvicorn/HTTPX streams with PostgreSQL and Redis covered authorization, initial and changed snapshots, two simultaneous customers, stale coordinates, simulated Redis and PostgreSQL errors, expiry of an open token, reconnection, terminal EOF, and disconnect cleanup.
+- Disposable Compose end-to-end run with real Celery and relay: seven tracking frames, four location updates, and EOF 0.9 ms after the delivered frame. Ping request start to SSE receipt: 14.3, 19.6, 15.8 and 14.7 ms. Status request start to SSE receipt: pickup 33.6 ms, delivery 29.7 ms. ETA samples: 1041 to 881 seconds before pickup and 241 to 81 seconds after. These are single-run local measurements, not SLOs.
+- Limits: Pub/Sub has no replay, intermediate updates can coalesce, and refresh work grows with open streams. High fanout, proxy buffering and a full infrastructure outage were not separately exercised. ETA is a geographic heuristic, not road routing.
+- Exact next action: when requested, start M8 with the authorized `load_snapshot(order_id, customer_id)` interface. M8 not started. Challenge specification unchanged.
+
+## M6 takeover matrix (historical)
 
 | Requirement | Starting status | Evidence |
 | --- | --- | --- |
@@ -17,11 +25,10 @@ Current milestone: M6 dispatch. M5 commit: `9c3576d`. Live database at takeover:
 | Assignment creation, capacity, pickup/delivery, cancellation, reconciliation | NOT STARTED | No service integration. |
 | Docker regression | DEFECT IDENTIFIED | 192 passed, 1 failed; migration test expects prior head. PostgreSQL 16.15 and Redis reachable. |
 
-## Current state
+## M6 verification (historical)
 
 - Completed: atomic paid `READY` handoff, lease-based relay, Celery search/expiration, persisted retries and reconciliation, sequential offers, transactional capacity and assignment, assigned-rider fulfillment and cancellation integration.
 - Current database revision and sole source head: `a7f3d91c0b42`. `alembic check`: no new upgrade operations detected. Migration downgrade/re-upgrade tests passed.
 - Latest full regression: **208 passed, 0 failed, 0 skipped, 1 reported warning in 145.14s** in the built `tomato-live-api` image without a source bind mount. Includes 13 PostgreSQL dispatch concurrency cases and two real Redis/Celery cases.
 - Recovery evidence: natural 30-second expiration and next rider; expired relay claim replayed a delivery without double effects; reconciliation restored a simulated lost published task. A separate live Compose smoke stopped the relay, then stopped the worker, and observed PostgreSQL pending work, Redis queueing, resumed assignment, and completed delivery.
 - Pending / limits: no abrupt process-kill or full infrastructure outage drill against the Compose stack; no dense-radius scale benchmark or outbox retention policy. Dispatch reads the full GEO radius to avoid starving farther riders, then checks eligibility in configured batches. Existing rules do not permit cancellation at `READY`. Admin deactivation is rejected while assignments consume capacity.
-- No commit or push. Challenge specification unchanged. Exact next action: review the M6 worktree and decide whether to commit it; do not start M7 until requested.

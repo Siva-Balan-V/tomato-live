@@ -15,6 +15,7 @@ from app.core.redis import get_redis_client
 from app.core.security import hash_password
 from app.modules.riders.location_store import RiderLocation, RiderLocationStore, normalize_coordinates
 from app.modules.riders.models import Rider
+from app.modules.tracking.notifications import notify_rider_changed
 from app.modules.users.models import User
 
 logger = logging.getLogger(__name__)
@@ -189,7 +190,11 @@ def update_rider_location(
         raise ForbiddenError("Inactive rider profile")
     # do not require rider.is_available; ping updates freshness/coords only.
     lat, lng = normalize_coordinates(latitude, longitude)
+    now = now or _utc_now()
     location = _store().record_location(rider.id, lat, lng, now=now)
+    # Stale pings return the stored location instead of writing a new one.
+    if location.last_seen_at == datetime.fromtimestamp(int(now.timestamp() * 1000) / 1000, tz=timezone.utc):
+        notify_rider_changed(rider_id)
     return location
 
 

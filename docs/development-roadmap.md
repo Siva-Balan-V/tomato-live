@@ -17,8 +17,8 @@
 | M3 | Complete | Restaurant & order core | Restaurant/menu domain, admin provisioning, idempotent order create, order read, state machine, M3 migrations/tests/docs |
 | M4 | Complete | Payments | Payment model, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation |
 | M5 | Complete (M5.1 location/availability) | Rider location & availability foundation | Rider provisioning/profile, availability, Redis GEO last-known location and freshness, internal nearby lookup |
-| M6 | Verified in the worktree (uncommitted) | Dispatch & order assignment | Paid `READY` trigger, outbox relay and Celery search, expiring offers, rider acceptance, assigned-rider pickup/delivery |
-| M7 | Planned | Tracking & customer experience / hardening | Tracking timeline/ETA, rate limits, observability, load tests, ops runbooks |
+| M6 | Complete | Dispatch & order assignment | Paid `READY` trigger, outbox relay and Celery search, expiring offers, rider acceptance, assigned-rider pickup/delivery |
+| M7 | Complete | Live customer tracking and ETA | Owner-only SSE snapshots, fresh rider location, ETA, tracking smoke script; production hardening deferred |
 
 ## 3. Completed Work
 
@@ -96,11 +96,19 @@
 ### Out of scope
 - Public decline, manual reassignment, route optimization, ETA, and live tracking.
 
-## 7. M7 — Tracking and Production Hardening
+## 7. M7 — Live Order Tracking
 
-### Scope
-- Order timeline/read model, ETA, and optional websocket/SSE after a polling baseline.
-- Rate limiting (auth, order create, status updates).
+### Delivered scope
+- Customer-only `GET /api/orders/{order_id}/track` with bearer authentication, initial and changed SSE snapshots, idle heartbeats, and terminal closure. Reconnect reads current state; no event IDs or replay.
+- PostgreSQL order/payment/assignment projection, Redis rider freshness, and Haversine ETA before and after pickup. Redis Pub/Sub hints supplement periodic refresh. No new migration.
+- [Tracking demo](../README.md#tracking-demo) against a disposable stack with the real worker and relay.
+
+### Verification
+- Full Docker image regression: 233 passed, no skips. Live Compose smoke: seven tracking events, including four location updates; delivery produced a terminal event and EOF. See the [development checkpoint](development-checkpoint.md) for timings and limitations.
+
+### Deferred hardening
+- Durable tracking timeline, location history, and any additional transport (e.g. WebSockets).
+- Rate limiting (auth, order create, status updates, tracking) and stream admission limits.
 - Structured logging, metrics, tracing, alerting.
 - Load/perf tests for order-create and status-transition hot paths.
 - Keyset pagination for future list endpoints.
@@ -108,7 +116,7 @@
 - Backup/restore and migration runbooks.
 - Security review: secrets, token TTL/rotation, dependency scanning.
 
-### Target SLOs (initial)
+### Initial SLO targets (not verified)
 - Availability: 99.9% for core order APIs.
 - p95 latency: < 300ms for create/read/status (excluding external payment provider).
 - Correctness: zero double-order creation for identical idempotent requests; zero invalid state transitions.
@@ -135,6 +143,6 @@
 
 ## 10. Suggested Next Execution Order
 
-1. **M6:** Finish dispatch verification, including migration checks, concurrency, and relay/worker smoke testing.
-2. **M7:** Tracking read models and ETA, then pagination, rate limits, load tests, and observability.
+1. **M7:** Tracking is complete. Reuse the authorized snapshot service in M8 when requested.
+2. **Production hardening:** Pagination, rate limits, load tests, and observability.
 3. **Payments backlog:** Real provider and refund execution for cancelled paid orders.

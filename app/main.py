@@ -8,12 +8,19 @@ from app.core.exceptions import AppError
 from app.core.readiness import check_postgresql, check_redis
 from app.core.redis import close_redis_client
 from app.modules import auth, dispatch, orders, payments, riders, restaurants, support, tracking, users
+from app.modules.tracking.hub import TrackingHub
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    close_redis_client()
+    hub = TrackingHub()
+    _app.state.tracking_hub = hub
+    hub.start()
+    try:
+        yield
+    finally:
+        await hub.close()
+        close_redis_client()
 
 
 app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)

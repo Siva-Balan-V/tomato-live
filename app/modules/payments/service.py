@@ -33,6 +33,7 @@ from app.modules.payments.schemas import (
     parse_webhook_payload,
 )
 from app.modules.payments.signature import get_webhook_secret, verify_webhook_signature
+from app.modules.tracking.notifications import notify_order_changed
 
 logger = logging.getLogger(__name__)
 
@@ -95,12 +96,14 @@ def process_webhook_event(
         )
         now = datetime.now(timezone.utc)
         is_cancelled = order.status == OrderStatus.CANCELLED
+        tracking_changed = payment is None
 
         if payment is not None:
             if payment.status != PaymentStatus.SUCCEEDED or payment.amount != authoritative_amount:
                 raise ConflictError("Existing payment record conflicts with confirmed amount")
             if is_cancelled and not payment.refund_required:
                 payment.refund_required = True
+                tracking_changed = True
             processing_status = EVENT_STATUS_DUPLICATE_CONFIRMATION
             outcome_detail = (
                 "cancelled_order_duplicate_confirmation"
@@ -157,6 +160,9 @@ def process_webhook_event(
             extra={"event_id": event_id, "order_id": str(order_id)},
         )
         raise ServiceUnavailableError("Payment webhook processing failed; retry") from None
+
+    if tracking_changed:
+        notify_order_changed(order_id)
 
     logger.info(
         "payment_webhook_processed",

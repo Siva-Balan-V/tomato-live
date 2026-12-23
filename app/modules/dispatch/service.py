@@ -19,6 +19,7 @@ from app.modules.restaurants.models import Restaurant
 from app.modules.riders.location_store import RiderLocationStore
 from app.modules.riders.models import Rider
 from app.modules.riders.service import is_location_fresh
+from app.modules.tracking.notifications import notify_order_changed
 from app.modules.users.models import User
 
 OFFER_TTL = timedelta(seconds=30)
@@ -277,6 +278,7 @@ def accept_offer(db: Session, *, rider_id: UUID, offer_id: UUID, actor: User) ->
     db.flush()
     result = AssignmentPublic.model_validate(assignment)
     db.commit()
+    notify_order_changed(result.order_id)
     return result
 
 

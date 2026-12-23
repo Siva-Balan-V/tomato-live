@@ -9,7 +9,8 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M3 (complete):** Restaurant/menu domain, controlled admin restaurant provisioning, order/order-item/history/idempotency models, idempotent `POST /api/orders`, authorized `GET /api/orders/{id}`, strict state-machine `POST /api/orders/{id}/status`, migrations, unit + real PostgreSQL integration/concurrency tests.
 - **M4 (complete):** Payment and persistent webhook event models, signed `POST /api/payments/webhook`, raw-body HMAC verification, timestamp tolerance, Decimal amount verification, durable idempotency/concurrency control, cancellation reconciliation flag, Alembic migration, mock provider simulator, unit + real PostgreSQL integration tests.
 - **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby lookup, simulator, unit + real PostgreSQL/Redis integration tests.
-- **M6 (verified, uncommitted):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
+- **M6 (complete):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
+- **M7 (complete):** Customer-only SSE order tracking, fresh assigned-rider location, and estimated delivery time. No new database migration. Full Docker image regression: 233 passed, no skips.
 
 ## Architecture
 
@@ -495,7 +496,6 @@ curl http://localhost:8000/openapi.json
 ### Known limitations and next integration points
 
 - Mock provider only: no real payment gateway, fund transfers, or refund execution; `refund_required` is a durable reconciliation flag. Distinct event IDs for an already paid order are recorded as duplicate confirmations and do not prove a second external charge was prevented.
-- ETA and live tracking are not implemented.
 - No order-listing endpoints, cancellations after acceptance by customers, or administrative status overrides beyond the documented rules.
 - No load/throughput claims; 50,000 orders/day readiness is addressed via indexing, bounded queries, short transactions, and database-level concurrency control, not a full load simulation.
 
@@ -567,6 +567,28 @@ Offline recovery (actual): 5 riders pinged, 2 stopped while 3 continued every 20
 - `GET /api/riders/{rider_id}/offers` lists the owning rider's pending, unexpired offers. `POST /api/riders/{rider_id}/offers/{offer_id}/accept` atomically creates an assignment if the offer, order, and rider still qualify. An offer expires exactly 30 seconds after `offered_at`; at `expires_at` acceptance is already too late, even if the expiration task has not run. Pending offers do not consume capacity.
 - `ACTIVE` and `PICKED_UP` assignments consume capacity. Unavailability does not release assigned work or prevent the assigned rider from completing it. The dispatch lock order is order → job → offer → assignment → rider → user, skipping levels a workflow does not need.
 - No public decline endpoint, manual reassignment, route optimization, ETA, or live tracking in M6. See [API contracts](docs/api-contracts.md#11-dispatch-apis-m6) and [architecture](docs/architecture.md#82-dispatch-and-assignment-m6) for details.
+
+## Live order tracking (M7)
+
+Log in as the customer who placed the order and set `CUSTOMER_TOKEN` to the access token and `ORDER_ID` to the order UUID:
+
+```bash
+curl -N -H "Authorization: Bearer ${CUSTOMER_TOKEN}" \
+  -H 'Accept: text/event-stream' \
+  "http://localhost:8000/api/orders/${ORDER_ID}/track"
+```
+
+The stream sends an initial `tracking` snapshot, changed snapshots, and idle heartbeat comments. Reconnect with a valid bearer token to get the latest snapshot; there are no event IDs or replay. Rider coordinates are present only for a fresh ping from the current assigned rider. ETA is a straight-line distance estimate, not a route or a countdown. `DELIVERED` and `CANCELLED` send a final snapshot without coordinates and close the stream. See the [event JSON, nulls, and errors](docs/api-contracts.md#12-live-order-tracking-m7) and the [ETA algorithm and stream limits](docs/architecture.md#83-live-order-tracking-m7).
+
+### Tracking demo
+
+Run [`scripts/smoke_tracking.py`](scripts/smoke_tracking.py) only against a disposable Compose stack. Start PostgreSQL, Redis, the API, the outbox relay, and a real Celery worker; apply migrations and bootstrap an admin as above. Export `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and the same `PAYMENT_WEBHOOK_SECRET` configured on the API. Keep credentials out of command arguments and logs.
+
+```bash
+.venv/bin/python scripts/smoke_tracking.py --api-url http://127.0.0.1:8000
+```
+
+The script creates fixtures, signs a mock payment, waits for a real dispatch offer, and accepts it. It opens the customer's stream and checks location and decreasing ETA across sample pings before and after pickup, then checks the delivery snapshot and server EOF. It reports event counts, timings, and ETA samples on success, or exits nonzero on failure. `--dispatch-timeout` defaults to 30 seconds and `--event-timeout` to 15 seconds per SSE milestone. It attempts to make the demo rider unavailable afterwards but leaves the fixtures and order history in place. See the [development checkpoint](docs/development-checkpoint.md) for the measured local run.
 
 ## Health and readiness
 

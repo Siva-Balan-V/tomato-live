@@ -1,4 +1,4 @@
-# Tomato Live — API Contracts (M3-M5.1)
+# Tomato Live — API Contracts (through M7)
 
 ## 1. Conventions
 
@@ -454,3 +454,52 @@ Dispatch starts asynchronously when the owning restaurant moves a paid order to 
 **Errors:** `401` invalid/missing authentication, `403` wrong role/profile owner, `404` unknown rider profile or offer not addressed to that rider, `409` offer no longer acceptable (including expiry, order not eligible, existing assignment, or rider unavailable/at capacity), `422` invalid UUID.
 
 M6 provides no public decline or reassignment endpoint. The assigned rider uses `POST /api/orders/{order_id}/status` for pickup and delivery.
+
+## 12. Live Order Tracking (M7)
+
+### GET `/api/orders/{order_id}/track`
+
+Use `Authorization: Bearer <access_token>` for the active customer who owns the order. No query-string token is supported. For a browser client, use a streaming client that can set the header (native `EventSource` cannot set it). No request body is needed. See the [curl example](../README.md#live-order-tracking-m7).
+
+**Response `200`:** `text/event-stream`, with `Cache-Control: no-store, no-transform` and `X-Accel-Buffering: no`. The initial snapshot and subsequent changed snapshots use `event: tracking`, a single `data:` line containing the full JSON object, and a blank line after each event. Example initial snapshot of an unpaid, unassigned order:
+
+```text
+event: tracking
+data: {"order_id":"018f1a62-20ea-7f89-b0af-a43f30e5812d","status":"PLACED","payment_status":"PENDING","rider_id":null,"assignment_status":null,"lat":null,"lng":null,"eta_seconds":null,"rider_online":null,"location_state":"unassigned","updated_at":"2026-12-23T10:00:00Z"}
+
+```
+
+`status` is the order lifecycle status, separate from `payment_status`. `rider_id` is the assigned rider's profile UUID, not the user UUID. `updated_at` is the latest relevant source timestamp (including the ping timestamp for `live` or `stale`), not the time the server sent the frame. Fields shown as `null` remain present in JSON.
+
+| `location_state` | `rider_id` / `assignment_status` | `lat` / `lng` | `rider_online` | `eta_seconds` |
+|---|---|---|---|---|
+| `unassigned` | `null` / `null` (a pending offer is not an assignment) | `null` / `null` | `null` | `null` |
+| `missing` | Current rider / `ACTIVE` or `PICKED_UP` | `null` / `null` | `false` | `null` |
+| `stale` | Current rider / `ACTIVE` or `PICKED_UP` | `null` / `null` | `false` | `null` |
+| `unavailable` | Current rider / `ACTIVE` or `PICKED_UP` | `null` / `null` | `null` | `null` |
+| `live` | Current rider / `ACTIVE` or `PICKED_UP` | JSON numbers | `true` | Integer estimate, or `null` if a required input is absent |
+| `terminal` | `DELIVERED`: rider / `COMPLETED` if present; `CANCELLED`: `null` / `null` | `null` / `null` | `null` | `0` for `DELIVERED`; `null` for `CANCELLED` |
+
+`missing` means there is no usable location record; `stale` means its age is at or beyond the freshness TTL (default 60 seconds); `unavailable` means the location store could not be read. A Redis read failure does not itself fail the stream. Rider coordinates are sent only when `live`; pickup and delivery coordinates, addresses, contact details, and location history are not in the event JSON. `rider_online` reflects location freshness, not availability for new offers. See [ETA and refresh behavior](architecture.md#83-live-order-tracking-m7).
+
+**Errors before streaming:**
+
+| HTTP status | JSON response |
+|---|---|
+| `401` | `{"detail":"Not authenticated"}` without bearer credentials; `{"detail":"Invalid or expired token"}` for an invalid or expired token; `{"detail":"Active account required"}` for a missing or inactive account |
+| `403` | `{"detail":"Only customers may track orders"}` for an active non-customer (including admins) |
+| `404` | `{"detail":"Order not found"}` for both unknown orders and orders owned by someone else |
+| `422` | FastAPI validation response with a `detail` list for an invalid order UUID |
+| `503` | `{"detail":"Tracking state temporarily unavailable"}` if the initial PostgreSQL read fails |
+
+**After streaming starts:** A PostgreSQL read failure emits the following event while the token is valid, then closes the stream. The HTTP status remains `200`.
+
+```text
+event: tracking_error
+data: {"code":"state_unavailable"}
+
+```
+
+When the JWT expires or a refresh finds the caller no longer authorized, the stream closes without an error event. `DELIVERED` and `CANCELLED` send the final snapshot and close; an already-terminal order sends one snapshot and closes. Do not reconnect after receiving a terminal snapshot.
+
+During idle periods the server sends `: heartbeat` comments (default 15 seconds). Snapshots have no SSE `id:`; `Last-Event-ID` is not used. On interruption, reconnect with a valid bearer token for a newly read snapshot, not replay. Intermediate states or pings can be coalesced or missed, so treat the stream as current state, not a complete history.
