@@ -19,7 +19,7 @@ def _alembic_config(url: str) -> Config:
 def test_single_head_and_no_model_drift(migrated_test_db: str) -> None:
     cfg = _alembic_config(migrated_test_db)
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["5c52804fecc7"]
+    assert heads == ["bee48ccbfa50"]
     command.check(cfg)
 
 
@@ -39,11 +39,13 @@ def test_upgrade_downgrade_reupgrade_preserves_users(migrated_test_db: str) -> N
         assert conn.execute(text("SELECT to_regclass('public.order_items')")).scalar() is None
         assert conn.execute(text("SELECT to_regclass('public.order_status')")).scalar() is None
         assert conn.execute(text("SELECT to_regclass('public.payment_status')")).scalar() is None
+        assert conn.execute(text("SELECT to_regclass('public.riders')")).scalar() is None
         assert conn.execute(text("SELECT count(*) FROM users WHERE email = :email"), {"email": email}).scalar() == 1
 
     command.upgrade(cfg, "head")
     with engine.connect() as conn:
         assert conn.execute(text("SELECT to_regclass('public.orders')")).scalar() == "orders"
+        assert conn.execute(text("SELECT to_regclass('public.riders')")).scalar() == "riders"
         assert conn.execute(text("SELECT count(*) FROM users WHERE email = :email"), {"email": email}).scalar() == 1
     command.check(cfg)
     engine.dispose()
@@ -91,4 +93,17 @@ def test_schema_constraints_indexes_and_enums(migrated_test_db: str) -> None:
             )
         }
         assert "uq_order_idempotency_customer_key_operation" in idem_constraints
+
+        rider_constraints = {
+            row[0]
+            for row in conn.execute(
+                text("SELECT conname FROM pg_constraint WHERE conrelid = 'public.riders'::regclass")
+            )
+        }
+        assert "ck_riders_max_capacity_range" in rider_constraints
+        rider_indexes = {
+            row[0]
+            for row in conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'riders'"))
+        }
+        assert "ix_riders_user_id" in rider_indexes
     engine.dispose()

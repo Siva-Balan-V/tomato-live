@@ -308,7 +308,7 @@ Cancellation reconciliation:
 - Concurrent payment and cancellation serialize on the `orders` row lock.
 - No actual refund execution exists; `refund_required` is a durable reconciliation flag only.
 
-## 8. API Surface (M3 + M4)
+## 8. API Surface (M3 + M4 + M5.1)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -318,6 +318,8 @@ Cancellation reconciliation:
 | POST | `/api/auth/login` | none | JWT login |
 | GET | `/api/auth/me` | bearer | Current user |
 | POST | `/api/admin/restaurants` | admin | Provision restaurant + owner |
+| POST | `/api/admin/riders` | admin | Provision rider user + rider profile |
+| PATCH | `/api/admin/riders/{rider_id}` | admin | Admin rider activation/availability/capacity update |
 | GET | `/api/restaurants` | bearer | List restaurants (bounded) |
 | GET | `/api/restaurants/{id}` | bearer | Restaurant detail |
 | GET | `/api/restaurants/{id}/menu` | bearer | Menu list (bounded) |
@@ -328,6 +330,27 @@ Cancellation reconciliation:
 | GET | `/api/orders/{order_id}` | bearer | Read order (authorized) |
 | POST | `/api/orders/{order_id}/status` | bearer | Transition order status |
 | POST | `/api/payments/webhook` | `X-Signature` HMAC | Verify and process provider payment webhook |
+| GET | `/api/riders/me` | rider | Own rider profile |
+| GET | `/api/riders/{rider_id}` | rider owner/admin | Rider profile |
+| PATCH | `/api/riders/{rider_id}/availability` | rider owner | Update availability |
+| POST | `/api/riders/{rider_id}/location` | rider owner | Update latest known location (Redis) |
+
+### 8.1 Rider location/availability (M5.1)
+
+- PostgreSQL `riders` table stores rider identity/capacity/active/available state linked 1:1 to a `users` row with role `rider`.
+- Redis stores latest-known location state only (no PostgreSQL writes per ping): `tomato:riders:geo` (GEOSET), `tomato:riders:last_seen` (ZSET epoch ms), `tomato:rider:{id}:location` (HASH). Writes use one Lua script for atomic GEO+ZSET+HASH update and stale-older-than-current protection.
+- Freshness rule: online/eligible only when last_seen age < `RIDER_LOCATION_TTL_SECONDS` (default 60). Missing heartbeat or Redis unavailable => not eligible (fail closed); location update returns 503 on Redis failure.
+- Nearby eligibility lookup is internal for M6: `GEOSEARCH` + bounded candidate count + DB eligibility/capacity checks + freshness filter. It does not assign orders or reserve capacity.
+
+```mermaid
+flowchart LR
+    RiderApp -->|POST /api/riders/{id}/location| API
+    API -->|auth + rider ownership + coord validation| RiderService
+    RiderService -->|Lua: GEOADD + ZADD last_seen + HSET location| Redis
+    RiderService -->|profile/capacity/active checks| PostgreSQL
+    DispatchM6 -->|find_nearby_eligible_riders| RiderService
+    RiderService -->|GEOSEARCH + freshness/eligibility filter| Redis
+```
 
 ## 9. Observability, Testing, and Verification
 
@@ -356,6 +379,6 @@ Cancellation reconciliation:
 ## 11. Future Evolution
 
 - **M4 Payments (complete):** payment records, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation flag.
-- **M5 Dispatch:** rider assignment/offers, dispatch state, rider-only pickup/delivery authorization.
-- **M6 Tracking:** location ingestion, ETA, customer timeline/read models.
-- **Scale hardening:** rate limiting, idempotency key TTL/archive policy, list endpoints with keyset pagination, load tests, observability metrics/tracing.
+- **M5.1 Rider location/availability (complete):** rider profiles/provisioning, availability, Redis GEO freshness, internal nearby-eligible lookup contract for dispatch.
+- **M6 Dispatch:** assignment/offers, dispatch state, rider-only pickup/delivery authorization, capacity reservation using M5.1 eligibility.
+- **M7 Tracking/hardening:** location-ingestion history if needed, ETA, customer timeline/read models, rate limiting, load tests, observability metrics/tracing.

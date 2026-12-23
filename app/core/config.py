@@ -20,6 +20,21 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     payment_webhook_secret: str | None = None
     payment_webhook_tolerance_seconds: int = Field(default=300, ge=1, le=3600)
+    rider_location_ttl_seconds: int = Field(default=60, ge=1, le=3600)
+    rider_location_ping_interval_seconds: int = Field(default=5, ge=1, le=300)
+    rider_redis_key_prefix: str = Field(default="tomato", min_length=1, max_length=64)
+    rider_search_default_radius_km: float = Field(default=5.0, gt=0, le=200)
+    rider_search_max_radius_km: float = Field(default=50.0, gt=0, le=500)
+    rider_search_max_candidates: int = Field(default=50, ge=1, le=500)
+    redis_socket_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+
+    @field_validator("rider_redis_key_prefix")
+    @classmethod
+    def validate_rider_redis_key_prefix(cls, value: str) -> str:
+        value = value.strip()
+        if not value or any(ch.isspace() for ch in value):
+            raise ValueError("rider_redis_key_prefix must be a non-empty token")
+        return value
 
     @field_validator("database_url", "redis_url", "secret_key")
     @classmethod

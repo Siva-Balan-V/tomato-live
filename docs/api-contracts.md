@@ -1,4 +1,4 @@
-# Tomato Live — API Contracts (M3)
+# Tomato Live — API Contracts (M3-M5.1)
 
 ## 1. Conventions
 
@@ -328,7 +328,60 @@ Terminal: `DELIVERED`, `CANCELLED`. No transitions out of terminal states.
 - Public/admin provisioning responses never include password hashes or owner credentials.
 - Order read uses `404` for unauthorized access to prevent resource enumeration.
 
-## 9. Payment Webhook (M4)
+## 9. Rider APIs (M5.1)
+
+All rider endpoints require bearer auth. Rider identity for location/provisioning is the `rider.id` (rider profile UUID), not `user_id`.
+
+### POST `/api/admin/riders` (admin)
+Creates rider user (role `rider`) + rider profile transactionally.
+
+Request:
+```json
+{"full_name":"Rider Name","email":"rider@example.com","password":"SecurePassword123","max_capacity":2}
+```
+Response `201`: `{"rider": {"id","user_id","full_name","email","max_capacity","is_active","is_available","created_at","updated_at"}}`.
+
+Errors: `401`, `403` non-admin, `409` duplicate email, `422` validation (capacity 1..20).
+
+### GET `/api/riders/me` (rider)
+Returns own rider profile. Errors: `401/403/404`.
+
+### GET `/api/riders/{rider_id}` (owner rider or admin)
+Returns rider profile. Errors: `401`, `403` wrong rider, `404` missing.
+
+### PATCH `/api/riders/{rider_id}/availability` (owner rider)
+Request: `{"is_available": false}`. Rejects inactive riders (`409`). On unavailable, best-effort Redis geo/heartbeat cleanup is attempted. Errors: `401/403/404/409/422`.
+
+### PATCH `/api/admin/riders/{rider_id}` (admin)
+Request may include `is_active`, `is_available`, `max_capacity`. Admin deactivation also deactivates linked user account. Inactive/unavailable profiles are removed from Redis candidate structures best-effort. Errors: `401/403/404/422`.
+
+### POST `/api/riders/{rider_id}/location` (owner rider)
+Request:
+```json
+{"lat": 11.0168, "lng": 76.9558}
+```
+Response `200`:
+```json
+{"status":"updated","rider_id":"uuid","last_seen_at":"2026-12-23T10:00:00Z"}
+```
+Rules:
+- only the authenticated rider who owns `rider_id` may update it; admin/customer/restaurant/other rider get `403`.
+- coordinates validated: lat `[-90,90]`, lng `[-180,180]`, finite numeric.
+- Redis is source of truth for latest known location/freshness; no PostgreSQL write on location ping.
+- writes are atomic (GEO + last_seen ZSET + rider location hash) via Redis Lua; server timestamp is authoritative.
+- out-of-order/older timestamp updates do not overwrite newer stored location.
+- Redis unavailable => `503` (`Location service temporarily unavailable`), no success response.
+
+Errors: `401`, `403`, `404`, `422`, `503`.
+
+### Nearby/eligibility lookup (internal M6 contract)
+`find_nearby_eligible_riders(lat, lng, radius_km, limit, now)` (service/internal, no public M5 endpoint):
+- uses Redis `GEOSEARCH` bounded by configured max radius/candidate count.
+- excludes stale riders (`age >= RIDER_LOCATION_TTL_SECONDS`), missing heartbeat, inactive/unavailable rider/user, and Redis-unavailable cases (fails closed).
+- returns deterministic nearest-first eligible candidates with `rider_id`, coords, `distance_km`, `last_seen_at`, `max_capacity`.
+- does not assign orders, mutate order state, reserve capacity, or create dispatch records (M6).
+
+## 10. Payment Webhook (M4)
 
 ### POST `/api/payments/webhook`
 Provider-to-API endpoint. **No JWT required**; authentication is the verified HMAC signature.

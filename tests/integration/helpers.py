@@ -5,6 +5,7 @@ from app.common.constants import OrderStatus, PaymentStatus, UserRole
 from app.core.security import hash_password
 from app.modules.orders.models import Order, OrderItem, OrderStatusHistory
 from app.modules.restaurants.models import MenuItem, Restaurant
+from app.modules.riders.models import Rider
 from app.modules.users.models import User
 
 
@@ -136,3 +137,28 @@ def auth_headers(client, email: str, password: str = "SecurePassword123") -> dic
     response = client.post("/api/auth/login", json={"email": email, "password": password})
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+def create_rider(
+    db,
+    *,
+    email: str | None = None,
+    full_name: str = "Test Rider",
+    password: str = "SecurePassword123",
+    max_capacity: int = 1,
+    is_active: bool = True,
+    is_available: bool = True,
+) -> Rider:
+    user = create_user(
+        db,
+        role=UserRole.RIDER,
+        email=email,
+        full_name=full_name,
+        password=password,
+        is_active=is_active,
+    )
+    rider = Rider(user_id=user.id, max_capacity=max_capacity, is_active=is_active, is_available=is_available)
+    db.add(rider)
+    db.commit()
+    db.refresh(rider)
+    rider.user = user
+    return rider

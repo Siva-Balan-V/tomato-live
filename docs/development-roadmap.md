@@ -16,9 +16,9 @@
 | M2 | Complete | Identity & access | User model/migration, register/login/me, JWT auth, RBAC deps, auth tests |
 | M3 | Complete | Restaurant & order core | Restaurant/menu domain, admin provisioning, idempotent order create, order read, state machine, M3 migrations/tests/docs |
 | M4 | Complete | Payments | Payment model, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation |
-| M5 | Planned | Dispatch & rider workflow | Rider assignment/offers, pickup/delivery by assigned rider |
-| M6 | Planned | Tracking & customer experience | Live tracking, ETA, order timeline/read models |
-| M7 | Planned | Hardening & scale | Load tests, rate limits, observability, SLOs, ops runbooks |
+| M5 | Complete (M5.1 location/availability; dispatch deferred) | Rider location & availability foundation | Rider provisioning/profile, availability, Redis GEO last-known location + freshness, nearby-eligible lookup for M6 dispatch |
+| M6 | Planned | Dispatch & order assignment | Offers/assignment, rider accept/decline, pickup/delivery by assigned rider using M5 eligibility |
+| M7 | Planned | Tracking & customer experience / hardening | Tracking timeline/ETA, rate limits, observability, load tests, ops runbooks |
 
 ## 3. Completed Work
 
@@ -62,22 +62,26 @@
 - Transactional outbox and dispatch event publication (introduced with M5 dispatch architecture).
 - Admin/support payment lookup APIs.
 
-## 5. M5 — Dispatch and Rider Workflow
+## 5. M5 — Rider Location and Availability (Complete, M5.1)
 
-**Objective:** safely move orders through fulfillment with assigned riders.
+**Objective:** provide trustworthy rider presence/location inputs for dispatch.
 
-### Scope
-- Rider profile/availability model.
-- Dispatch assignment/offers (manual or simple auto-assign first).
-- Order fields/links for rider assignment.
-- Enable `READY -> PICKED_UP -> DELIVERED` for assigned rider only.
-- Idempotent rider accept/decline/pickup/deliver actions.
+### Delivered scope
+- `riders` table (1:1 to rider user) with `max_capacity` (1..20), active/available flags, timestamps; Alembic `bee48ccbfa50`.
+- Admin provisioning (`POST /api/admin/riders`) and admin rider updates; rider self profile/availability endpoints; ownership/admin authorization.
+- `POST /api/riders/{rider_id}/location` with strict lat/lng validation, rider-only ownership, Redis-only atomic Lua update (GEO + last_seen ZSET + location HASH), server-controlled timestamps, older-update protection.
+- Freshness rule: eligible only when last_seen age < `RIDER_LOCATION_TTL_SECONDS` (default 60s); missing heartbeat/inactive/unavailable/Redis unavailable excluded (fail closed).
+- Internal `find_nearby_eligible_riders` for M6: bounded GEOSEARCH, over-fetch + eligibility/freshness filtering, nearest-first deterministic ordering, no assignment/capacity reservation.
+- Simulator `scripts/simulate_riders.py` with diagnostics/JSON summary; Docker/Postgres/Redis integration + unit tests.
 
-### Exit criteria
-- Only assigned rider can pickup/deliver.
-- Double-accept/competing riders cannot claim same order.
-- State history records rider actions.
-- Dispatch decisions are auditable.
+### Verification (2026-12-23)
+- Full suite: 192 passed, 0 failed, 0 skipped (Dockerized PostgreSQL 16.15 + Redis 7; local Python 3.14 / Docker Python 3.12.16).
+- 20 riders / 60s / 5s: 240/240 first-attempt success, p95 40.19ms, p99 72.33ms, max 101.83ms.
+- 100 riders / 60s / 5s (concurrency 50, timeout 20s): 1200/1200 first-attempt success, p95 390.72ms, p99 1211.93ms, max 2584.21ms. Initial 100-rider burst at concurrency 100/10s timeout produced 6 initialization ReadTimeouts (diagnostics captured); no silent success.
+- Offline recovery: stopped riders excluded after TTL; active riders remained eligible; resumed riders became eligible after fresh ping.
+
+### Deferred to M6+
+- Dispatch assignment/offers/accept-decline, order-rider binding, pickup/delivery transition enablement, capacity reservation/consumption, route optimization, tracking timeline/websocket.
 
 ## 6. M6 — Tracking and Read Models
 

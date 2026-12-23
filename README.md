@@ -8,6 +8,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M2 (complete):** User model + Alembic migration, customer registration/login, JWT auth, `/api/auth/me`, role-based authorization dependencies, unit + real PostgreSQL integration tests.
 - **M3 (complete):** Restaurant/menu domain, controlled admin restaurant provisioning, order/order-item/history/idempotency models, idempotent `POST /api/orders`, authorized `GET /api/orders/{id}`, strict state-machine `POST /api/orders/{id}/status`, migrations, unit + real PostgreSQL integration/concurrency tests.
 - **M4 (complete):** Payment and persistent webhook event models, signed `POST /api/payments/webhook`, raw-body HMAC verification, timestamp tolerance, Decimal amount verification, durable idempotency/concurrency control, cancellation reconciliation flag, Alembic migration, mock provider simulator, unit + real PostgreSQL integration tests.
+- **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby-eligible rider lookup for M6 dispatch, simulator, unit + real PostgreSQL/Redis integration tests.
 
 ## Architecture
 
@@ -53,6 +54,11 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
    - `ACCESS_TOKEN_EXPIRE_MINUTES`
    - `PAYMENT_WEBHOOK_SECRET` (no default; required to process webhooks)
    - `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` (default `300`)
+   - `RIDER_LOCATION_TTL_SECONDS` (default `60`)
+   - `RIDER_LOCATION_PING_INTERVAL_SECONDS` (default `5`)
+   - `RIDER_REDIS_KEY_PREFIX` (default `tomato`)
+   - `RIDER_SEARCH_DEFAULT_RADIUS_KM` / `RIDER_SEARCH_MAX_RADIUS_KM` / `RIDER_SEARCH_MAX_CANDIDATES`
+   - `REDIS_SOCKET_TIMEOUT_SECONDS` (default `2`)
 
 Notes:
 - Local app (running on host) should use `localhost` for Postgres/Redis.
@@ -483,6 +489,69 @@ curl http://localhost:8000/openapi.json
 - No rider assignment, dispatch algorithm, offer expiry, ETA, or live tracking (M5/M6).
 - No order-listing endpoints, cancellations after acceptance by customers, or administrative status overrides beyond the documented rules.
 - No load/throughput claims; 50,000 orders/day readiness is addressed via indexing, bounded queries, short transactions, and database-level concurrency control, not a full load simulation.
+
+## Rider location & availability (M5.1)
+
+### Rider APIs
+- `POST /api/admin/riders` (admin): provision rider user + rider profile (`max_capacity` 1..20).
+- `GET /api/riders/me` (rider): own profile.
+- `GET /api/riders/{rider_id}` (owner rider/admin): profile.
+- `PATCH /api/riders/{rider_id}/availability` (owner rider): toggle availability.
+- `PATCH /api/admin/riders/{rider_id}` (admin): update `is_active`/`is_available`/`max_capacity`.
+- `POST /api/riders/{rider_id}/location` (owner rider): body `{"lat": <float>, "lng": <float>}`; returns `{"status":"updated","rider_id","last_seen_at"}`.
+
+Location semantics: Redis is source of truth for latest-known location/freshness (no PostgreSQL write per ping). Keys: `tomato:riders:geo` (GEO), `tomato:riders:last_seen` (ZSET epoch ms), `tomato:rider:{id}:location` (HASH). Updates are atomic via Redis Lua; server timestamp is authoritative; older updates do not overwrite newer state. Rider is online/eligible only when `age < RIDER_LOCATION_TTL_SECONDS` (default 60s). Missing heartbeat, Redis unavailable, inactive/unavailable rider/user => not eligible (fail closed; location update returns `503` on Redis failure).
+
+### Rider simulator
+Script: `scripts/simulate_riders.py` (stdlib + `httpx`). Never logs credentials/tokens.
+
+Provision and run (example, 20 riders):
+```bash
+.venv/bin/python scripts/simulate_riders.py \
+  --api-url http://localhost:8000 \
+  --admin-email <admin-email> --admin-password <admin-password> \
+  --provision --rider-count 20 --duration-seconds 60 --interval-seconds 5 \
+  --center-lat 11.0168 --center-lng 76.9558 --radius-km 2 \
+  --seed 42 --max-concurrency 100 --request-timeout-seconds 10 \
+  --output-json /tmp/rider-sim-20x60.json
+```
+
+100-rider challenge scenario (bounded concurrency recommended):
+```bash
+.venv/bin/python scripts/simulate_riders.py \
+  --api-url http://localhost:8000 \
+  --admin-email <admin-email> --admin-password <admin-password> \
+  --provision --rider-count 100 --duration-seconds 60 --interval-seconds 5 \
+  --seed 99 --max-concurrency 50 --request-timeout-seconds 20 \
+  --output-json /tmp/rider-sim-100x60.json
+```
+
+Offline/recovery simulation (stop selected riders, then resume):
+```bash
+.venv/bin/python scripts/simulate_riders.py \
+  --api-url http://localhost:8000 \
+  --admin-email <admin-email> --admin-password <admin-password> \
+  --provision --rider-count 5 --duration-seconds 130 --interval-seconds 5 \
+  --stop-riders 2 --stop-after-seconds 10 --resume-after-seconds 80 \
+  --output-json /tmp/rider-sim-recovery.json
+```
+
+Reuse provisioned riders (no secrets printed): add `--credentials-out /tmp/riders.json` on a provision run, then `--credentials-file /tmp/riders.json` (keep file secure; contains passwords).
+
+Interpreting output: JSON summary includes configured/initialized riders, attempted/successful/failed first-attempt counts, first-attempt and eventual success rates, actual throughput, min/median/p95/p99/max latency (ms), status-code/error-category distributions, and stop/resume settings. Non-zero exit means first-attempt failures or initialization failures. Failure samples (no secrets) are printed to stderr for diagnosis.
+
+Measured local Docker benchmarks (2026-12-23, Dockerized API/Postgres16/Redis7, local machine, no retries):
+- 20 riders / 60s / 5s (`max-concurrency=100`): 240/240 first-attempt success (100%), 4.0 rps, median 15.97ms, p95 40.19ms, p99 72.33ms, max 101.83ms.
+- 100 riders / 60s / 5s (`max-concurrency=50`, `request-timeout=20s`): 1200/1200 first-attempt success (100%), 20.0 rps, median 17.24ms, p95 390.72ms, p99 1211.93ms, max 2584.21ms. An earlier 100-rider attempt with `max-concurrency=100`/10s timeout saw 6 initialization ReadTimeouts during the provision/login burst (diagnostics reported, no location requests sent for those riders); bounded concurrency resolved it. These are local benchmark observations, not production-scale proof.
+
+Offline recovery (actual): 5 riders pinged, 2 stopped while 3 continued every 20s; after 65s stopped riders were excluded and active riders remained eligible; after fresh pings stopped riders became eligible again.
+
+### Failure behavior / limitations
+- Redis unavailable: location update returns `503`; nearby search fails closed (no stale-eligible selection). Recovery: restore Redis; next fresh ping makes rider eligible.
+- PostgreSQL unavailable: rider auth/profile/search fails (DB error/503 depending path); no Redis-only eligibility decision is made.
+- Cleanup: stale entries removed by bounded batch (`cleanup_stale`, default/max-bounded) and lazy checks; cleanup does not remove fresher updates (timestamp-checked Lua). No background worker schedule is wired yet.
+- No dispatch assignment, offer/accept workflow, order-capacity reservation, route optimization, or live tracking websocket (M6+).
+- Capacity is static profile data (`max_capacity`); M6 must enforce remaining capacity atomically during assignment.
 
 ## Health and readiness
 
