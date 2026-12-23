@@ -35,3 +35,13 @@ class InvalidRequestError(AppError):
 class InsufficientFundsError(AppError):
     status_code = 402
     detail = "Insufficient funds"
+
+
+class PayloadTooLargeError(AppError):
+    status_code = 413
+    detail = "Request body too large"
+
+
+class ServiceUnavailableError(AppError):
+    status_code = 503
+    detail = "Service temporarily unavailable"

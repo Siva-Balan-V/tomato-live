@@ -7,6 +7,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M1 (complete):** FastAPI scaffold, PostgreSQL/Redis config, Alembic bootstrap, `/health` and `/ready`, Docker Compose, baseline tests.
 - **M2 (complete):** User model + Alembic migration, customer registration/login, JWT auth, `/api/auth/me`, role-based authorization dependencies, unit + real PostgreSQL integration tests.
 - **M3 (complete):** Restaurant/menu domain, controlled admin restaurant provisioning, order/order-item/history/idempotency models, idempotent `POST /api/orders`, authorized `GET /api/orders/{id}`, strict state-machine `POST /api/orders/{id}/status`, migrations, unit + real PostgreSQL integration/concurrency tests.
+- **M4 (complete):** Payment and persistent webhook event models, signed `POST /api/payments/webhook`, raw-body HMAC verification, timestamp tolerance, Decimal amount verification, durable idempotency/concurrency control, cancellation reconciliation flag, Alembic migration, mock provider simulator, unit + real PostgreSQL integration tests.
 
 ## Architecture
 
@@ -50,10 +51,13 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
    - `REDIS_URL`
    - `SECRET_KEY`
    - `ACCESS_TOKEN_EXPIRE_MINUTES`
+   - `PAYMENT_WEBHOOK_SECRET` (no default; required to process webhooks)
+   - `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` (default `300`)
 
 Notes:
 - Local app (running on host) should use `localhost` for Postgres/Redis.
-- Docker Compose `api`/`worker` services override hostnames to `postgres`/`redis` for in-network connectivity.
+- Docker Compose `api`/`worker` services override hostnames to `postgres`/`redis` and pass `PAYMENT_WEBHOOK_SECRET` / `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` from the host environment (or `.env` interpolation).
+- For the evaluation deployment, set `PAYMENT_WEBHOOK_SECRET` to the challenge-provided evaluation webhook secret via the deployment environment (e.g. `PAYMENT_WEBHOOK_SECRET=<evaluation-secret>`); never commit real secrets and never rely on an application default. If unset, webhook requests return `503` rather than bypassing verification.
 
 ## Local development (host Python)
 
@@ -387,6 +391,60 @@ stateDiagram-v2
 - Status updates use `SELECT ... FOR UPDATE` on the order row, validate state inside the transaction, update status/timestamps, insert one history row, commit. No Python in-memory locks are used.
 - PostgreSQL remains authoritative for order and payment state. No queue publishing or Celery tasks run inside order creation; M4/M5 will add a transactional outbox for verified payment and dispatch events.
 
+## Payment webhooks (M4)
+
+### Endpoint and signature
+
+`POST /api/payments/webhook` is called by the mock payment provider and requires **no JWT**. Authentication uses:
+
+```http
+X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 signature>
+```
+
+The signature is `HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<raw body bytes>")`, compared with `hmac.compare_digest`; timestamps outside `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` (default `300`) are rejected. The exact transmitted bytes must be signed. Body size is limited to `65536` bytes.
+
+Example valid payload (replace `order-uuid` with a real order ID and sign exact bytes):
+
+```json
+{
+  "id": "evt_payment_001",
+  "type": "payment.succeeded",
+  "data": {
+    "order_id": "order-uuid",
+    "amount": 25.50
+  }
+}
+```
+
+`amount` is in currency units (USD), parsed directly to `Decimal`, and must exactly match `orders.total` (`Numeric(12,2)`). Responses: `200` with `{"status": "processed"}`, `{"status": "already_processed"}` (same event ID replay), or `{"status": "duplicate_confirmation"}` (distinct event ID for already paid order). Errors: `401` invalid/expired signature, `404` unknown order, `409` amount mismatch or conflicting event ID reuse, `413` oversized body, `422` invalid payload/event type, `503` missing configuration or retryable failure.
+
+### Payment architecture
+
+- `payments`: one authoritative payment record per order (`uq_payments_order_id`), derived currency, `status` reusing the `payment_status` PostgreSQL enum, `provider_event_id`, `paid_at`, and `refund_required`.
+- `payment_webhook_events`: durable deduplication on `(provider, provider_event_id)`, semantic SHA-256 `payload_fingerprint` over `(event_type, order_id, normalized amount)`, `processing_status`, linked `payment_id`, and safe `outcome_detail`.
+- Lock order: `orders` row (`FOR UPDATE`) → `payments` row (`FOR UPDATE`) → webhook-event insert. All payment, order-payment-status, and event writes commit atomically.
+- Confirming payment never changes `orders.status`; it only sets `payment_status=SUCCEEDED`, enabling the owning restaurant to accept the `PLACED` order.
+- Cancellation races: cancelled order receiving payment records success with `refund_required=true`; cancelling a paid order sets `refund_required=true` on the existing payment. No actual refund is executed.
+
+### Mock payment provider simulator
+
+Load `PAYMENT_WEBHOOK_SECRET` in the environment and send a signed webhook:
+
+```bash
+export PAYMENT_WEBHOOK_SECRET=<your-webhook-secret>
+.venv/bin/python scripts/mock_payment_provider.py \
+  --order-id <order-uuid> --amount 25.50 --event-id evt_payment_001
+```
+
+Repeat the exact event to verify idempotency:
+
+```bash
+.venv/bin/python scripts/mock_payment_provider.py \
+  --order-id <order-uuid> --amount 25.50 --event-id evt_payment_001 --repeat 3
+```
+
+Optional flags: `--api-url` (default `http://localhost:8000`), `--unique-event-ids`, `--repeat`. The script signs the exact bytes it transmits and prints only HTTP status and safe response body (never the secret or signature header).
+
 ### Migration instructions
 
 ```bash
@@ -395,7 +453,7 @@ alembic current
 alembic check
 ```
 
-The M3 revision `1e79fbb95ac9` revises `c1cac69edaa3`; it creates `order_status`/`payment_status` enums, `restaurants`, `menu_items`, `orders`, `order_items`, `order_status_history`, `order_idempotency_keys`, foreign keys, unique/check constraints, and indexes. Upgrade/downgrade/re-upgrade is tested in an isolated `tomato_live_test` database; never run destructive migration tests against development data.
+The M4 revision `5c52804fecc7` revises `1e79fbb95ac9` and creates `payments` and `payment_webhook_events` (reusing the existing `payment_status` enum) with all indexes, unique/check constraints, and foreign keys. The M3 revision `1e79fbb95ac9` revises `c1cac69edaa3`; it creates `order_status`/`payment_status` enums, `restaurants`, `menu_items`, `orders`, `order_items`, `order_status_history`, `order_idempotency_keys`, foreign keys, unique/check constraints, and indexes. Upgrade/downgrade/re-upgrade is tested in an isolated `tomato_live_test` database; never run destructive migration tests against development data.
 
 ### Testing instructions
 
@@ -421,7 +479,7 @@ curl http://localhost:8000/openapi.json
 
 ### Known limitations and next integration points
 
-- No payment provider, webhook verification, or refunds (M4).
+- Mock provider only: no real payment gateway, fund transfers, or refund execution; `refund_required` is a durable reconciliation flag. Distinct event IDs for an already paid order are recorded as duplicate confirmations and do not prove a second external charge was prevented.
 - No rider assignment, dispatch algorithm, offer expiry, ETA, or live tracking (M5/M6).
 - No order-listing endpoints, cancellations after acceptance by customers, or administrative status overrides beyond the documented rules.
 - No load/throughput claims; 50,000 orders/day readiness is addressed via indexing, bounded queries, short transactions, and database-level concurrency control, not a full load simulation.

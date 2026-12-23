@@ -15,7 +15,7 @@
 | M1 | Complete | Platform foundation | `/health`, `/ready`, Postgres/Redis wiring, Alembic bootstrap, baseline tests |
 | M2 | Complete | Identity & access | User model/migration, register/login/me, JWT auth, RBAC deps, auth tests |
 | M3 | Complete | Restaurant & order core | Restaurant/menu domain, admin provisioning, idempotent order create, order read, state machine, M3 migrations/tests/docs |
-| M4 | Planned | Payments | Payment records, provider integration/webhooks, refunds, outbox |
+| M4 | Complete | Payments | Payment model, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation |
 | M5 | Planned | Dispatch & rider workflow | Rider assignment/offers, pickup/delivery by assigned rider |
 | M6 | Planned | Tracking & customer experience | Live tracking, ETA, order timeline/read models |
 | M7 | Planned | Hardening & scale | Load tests, rate limits, observability, SLOs, ops runbooks |
@@ -44,28 +44,23 @@
 - **State machine:** centralized transitions, payment-confirmed acceptance, cancellation reason/policy, rider transitions blocked.
 - **Verification:** unit tests, real PostgreSQL integration/concurrency/migration/query-budget tests, Docker/API smoke, README and docs.
 
-## 4. M4 — Payments (Next)
+## 4. M4 — Payments (Complete)
 
 **Objective:** make payment state trustworthy and auditable.
 
-### Scope
-- `payments` table (provider, provider ref, amount, currency, status, idempotency keys, timestamps).
-- Internal/verified transition to `payment_status=SUCCEEDED|FAILED`.
-- Provider webhook endpoint with signature verification and idempotent processing.
-- Refund command/workflow for eligible cancelled paid orders (preserve audit trail; no fake refund).
-- Transactional outbox for payment/order side effects.
+### Delivered scope
+- `payments` table: one authoritative payment per order (`order_id` unique), `provider`, `amount` (`Numeric(12,2)`), currency derived from order, existing `payment_status` enum, `provider_event_id`, `paid_at`, `refund_required`, timestamps.
+- `payment_webhook_events` table: durable deduplication on `(provider, provider_event_id)`, semantic payload fingerprint, processing status, linked payment, safe outcome detail, timestamps.
+- `POST /api/payments/webhook`: exact raw-body HMAC-SHA256 verification with `X-Signature: t=...,v1=...`, timestamp tolerance (default 300s), Decimal amount verification against `orders.total`, atomic payment + order-payment + event commit.
+- Idempotent replay, conflicting event-ID rejection, duplicate-confirmation handling, row-level order locking consistent with order transitions/cancellation, rollback-safe retry behavior.
+- Cancellation/payment race handling with `refund_required` reconciliation flag (no actual refund execution).
+- `scripts/mock_payment_provider.py` simulator and full unit/real-PostgreSQL integration coverage.
+- Verification (2026-12-23): full automated suite **165 passed / 0 failed / 0 skipped** in Dockerized API against PostgreSQL 16.15 + Redis 7 (migration `5c52804fecc7`, single head, `alembic check` clean). Dockerized live smoke passed (order create → pre-payment 409 → signed webhook → replay → conflict → single payment → `ACCEPTED` → `READY`). `/health` 200, `/ready` 200 with both deps healthy; `/ready` returned 503 when Redis was stopped. Local `.env` intentionally omits `PAYMENT_WEBHOOK_SECRET` (evaluation secret must be injected via deployment environment).
 
-### Design tasks
-- Define payment state machine and reconciliation rules.
-- Add provider abstraction interface (fake provider for tests).
-- Ensure webhook retries are idempotent and order-state safe.
-- Add admin/support-safe payment lookup APIs (no secrets).
-
-### Exit criteria
-- Cannot accept unpaid order.
-- Duplicate webhook deliveries do not double-apply state.
-- Paid cancellation creates/records refund workflow correctly.
-- Integration tests cover success/failure/retry/refund races.
+### Deferred by design
+- Real payment provider integration, actual fund transfers and refund execution.
+- Transactional outbox and dispatch event publication (introduced with M5 dispatch architecture).
+- Admin/support payment lookup APIs.
 
 ## 5. M5 — Dispatch and Rider Workflow
 

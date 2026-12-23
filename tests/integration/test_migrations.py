@@ -19,7 +19,7 @@ def _alembic_config(url: str) -> Config:
 def test_single_head_and_no_model_drift(migrated_test_db: str) -> None:
     cfg = _alembic_config(migrated_test_db)
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["1e79fbb95ac9"]
+    assert heads == ["5c52804fecc7"]
     command.check(cfg)
 
 

@@ -69,7 +69,8 @@ def db_session(migrated_test_db: str):
         # clean tables for isolation while keeping schema
         db.execute(
             text(
-                "TRUNCATE TABLE order_idempotency_keys, order_status_history, order_items, "
+                "TRUNCATE TABLE payment_webhook_events, payments, "
+                "order_idempotency_keys, order_status_history, order_items, "
                 "orders, menu_items, restaurants, users RESTART IDENTITY CASCADE"
             )
         )

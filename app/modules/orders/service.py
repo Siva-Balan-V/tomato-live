@@ -30,6 +30,7 @@ from app.modules.orders.state_machine import (
     LIFECYCLE_TIMESTAMP_FIELDS,
     evaluate_transition,
 )
+from app.modules.payments.models import Payment
 from app.modules.restaurants.models import MenuItem, Restaurant
 from app.modules.restaurants.service import COORDINATE_QUANT, MONEY_QUANT, to_decimal_coordinate
 from app.modules.users.models import User
@@ -289,6 +290,12 @@ def transition_order(
             setattr(order, timestamp_field, datetime.now(timezone.utc))
         if target_status == OrderStatus.CANCELLED and reason is not None:
             order.cancellation_reason = reason.strip()
+        if target_status == OrderStatus.CANCELLED and order.payment_status == PaymentStatus.SUCCEEDED:
+            payment = db.scalar(
+                select(Payment).where(Payment.order_id == order.id).with_for_update()
+            )
+            if payment is not None:
+                payment.refund_required = True
         history = OrderStatusHistory(
             order=order,
             previous_status=previous_status,

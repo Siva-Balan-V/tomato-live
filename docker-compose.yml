@@ -8,6 +8,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://tomato:tomato@postgres:5432/tomato_live
       REDIS_URL: redis://redis:6379/0
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
+      PAYMENT_WEBHOOK_TOLERANCE_SECONDS: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:-300}
     depends_on:
       postgres:
         condition: service_healthy

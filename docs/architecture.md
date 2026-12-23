@@ -52,7 +52,8 @@ tests/          unit + integration (real PostgreSQL)
 ## 4. Core Cross-Cutting Design
 
 ### 4.1 Configuration
-- Pydantic Settings (`app/core/config.py`) loads canonical env vars: `APP_NAME`, `DEBUG`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`.
+- Pydantic Settings (`app/core/config.py`) loads canonical env vars: `APP_NAME`, `DEBUG`, `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` (default `300`).
+- `PAYMENT_WEBHOOK_SECRET` has no insecure default. If unset, `POST /api/payments/webhook` fails securely with `503`; if set to a placeholder or too-short value, settings validation fails at startup. Deployment supplies the evaluation secret through the environment, not application code.
 - PostgreSQL DSN uses `postgresql+psycopg://`.
 - Docker Compose overrides hosts for in-network services (`postgres`, `redis`).
 
@@ -73,7 +74,7 @@ tests/          unit + integration (real PostgreSQL)
 - `app.database.base` imports model modules so Alembic autogenerate sees metadata.
 - Migrations are versioned and reversible; integration tests verify upgrade/downgrade behavior.
 
-## 5. Data Model (M3)
+## 5. Data Model (M3 + M4)
 
 ```mermaid
 erDiagram
@@ -87,6 +88,9 @@ erDiagram
     users ||--o{ order_status_history : changes
     orders ||--o| order_idempotency_keys : dedupes
     users ||--o{ order_idempotency_keys : scopes
+    orders ||--o| payments : confirmed_by
+    payments ||--o{ payment_webhook_events : referenced_by
+    orders ||--o{ payment_webhook_events : records
 
     users {
         uuid id PK
@@ -147,7 +151,33 @@ erDiagram
         string operation
         string request_fingerprint
         uuid order_id FK
-        json response_snapshot
+        json         response_snapshot
+    }
+    payments {
+        uuid id PK
+        uuid order_id UK,FK
+        string provider
+        numeric amount
+        string currency
+        enum status
+        string provider_event_id
+        timestamp paid_at
+        bool refund_required
+        timestamp created_at
+        timestamp updated_at
+    }
+    payment_webhook_events {
+        uuid id PK
+        string provider
+        string provider_event_id UK
+        string event_type
+        uuid order_id FK
+        string payload_fingerprint
+        string processing_status
+        uuid payment_id FK
+        string outcome_detail
+        timestamp received_at
+        timestamp processed_at
     }
 ```
 
@@ -158,6 +188,9 @@ erDiagram
 - Checks: positive price/quantity, coordinate ranges, `total = subtotal + delivery_fee`, line-total consistency.
 - `order_idempotency_keys` unique on `(customer_id, key, operation)`.
 - `order_items` unique on `(order_id, menu_item_id)` after duplicate normalization.
+- `payments` unique on `order_id` (one authoritative payment record per order in the mock-provider design), positive `Numeric(12,2)` amount, currency derived from the order, existing `payment_status` enum type reused, `refund_required` for paid cancellations.
+- `payment_webhook_events` unique on `(provider, provider_event_id)`; `payload_fingerprint` is a deterministic SHA-256 over event type, order ID, and normalized amount; `processing_status` constrained to `processed` / `duplicate_confirmation`.
+- Consistent row-lock order across payment processing, order acceptance, and cancellation: `orders` row (`FOR UPDATE`) → `payments` row (`FOR UPDATE`) → `payment_webhook_events` insert (DB uniqueness).
 
 ## 6. Key Workflows
 
@@ -244,7 +277,38 @@ Transition handling:
 | Cancel ACCEPTED | No | Own restaurant | No | Yes |
 | Pickup/Deliver | No | No | Assigned only (future) | No |
 
-## 8. API Surface (M3)
+### 6.4 Payment webhook processing (M4)
+```mermaid
+sequenceDiagram
+    participant Provider as Mock Provider
+    participant API as Webhook API
+    participant DB as PostgreSQL
+    Provider->>API: POST /api/payments/webhook + X-Signature
+    API->>API: enforce body size, read exact raw bytes
+    API->>API: parse header, HMAC-SHA256(secret, t + "." + raw), compare_digest, tolerance check
+    API->>API: JSON Decimal parse + payload validation + fingerprint
+    API->>DB: lookup event by (provider, provider_event_id)
+    alt known event + same fingerprint
+        DB-->>API: existing event
+        API-->>Provider: 200 already_processed
+    else new or conflicting event
+        API->>DB: BEGIN; SELECT order FOR UPDATE
+        API->>API: verify amount == order.total (Decimal)
+        API->>DB: SELECT payment FOR UPDATE; insert/update payment; update order.payment_status
+        API->>DB: insert payment_webhook_event; COMMIT
+        API-->>Provider: 200 processed / duplicate_confirmation
+    end
+```
+
+`payment.succeeded` never changes `orders.status`; it only sets `orders.payment_status=SUCCEEDED`. Restaurant acceptance (`PLACED -> ACCEPTED`) reads the committed `payment_status` under the order row lock inside the status-transition transaction.
+
+Cancellation reconciliation:
+- Cancelled order receiving a valid `payment.succeeded` event: payment is recorded with `status=SUCCEEDED` and `refund_required=true`; order remains `CANCELLED`.
+- Paid order cancelled through the authorized status API: cancellation sets `refund_required=true` on the existing payment in the same transaction; payment is never marked refunded.
+- Concurrent payment and cancellation serialize on the `orders` row lock.
+- No actual refund execution exists; `refund_required` is a durable reconciliation flag only.
+
+## 8. API Surface (M3 + M4)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -263,12 +327,13 @@ Transition handling:
 | POST | `/api/orders` | customer + `Idempotency-Key` | Create order |
 | GET | `/api/orders/{order_id}` | bearer | Read order (authorized) |
 | POST | `/api/orders/{order_id}/status` | bearer | Transition order status |
+| POST | `/api/payments/webhook` | `X-Signature` HMAC | Verify and process provider payment webhook |
 
 ## 9. Observability, Testing, and Verification
 
 ### Testing layers
-- **Unit:** state machine rules, fingerprint normalization, auth/security helpers.
-- **Integration (real PostgreSQL):** auth, restaurant/menu APIs, order creation/retrieval/transitions, idempotency replay/conflict/concurrency, migration upgrade/downgrade, bounded query counts.
+- **Unit:** state machine rules, fingerprint normalization, auth/security helpers, raw-body HMAC signature verification, webhook payload validation.
+- **Integration (real PostgreSQL):** auth, restaurant/menu APIs, order creation/retrieval/transitions, idempotency replay/conflict/concurrency, payment webhook verification/amount checks/idempotency/concurrency/rollback/cancellation reconciliation, migration upgrade/downgrade, bounded query counts.
 - **Runtime smoke:** Docker stack + end-to-end HTTP flow (`/tmp/opencode/m3_smoke.py`) including cleanup.
 
 ### Quality gates used
@@ -282,12 +347,15 @@ Transition handling:
 - **DB-enforced idempotency:** correctness under retries/concurrency over best-effort in-memory dedupe.
 - **State machine centralization:** avoids scattered transition rules and inconsistent authorization.
 - **Snapshot pricing:** order items store price/name at purchase time for auditability.
-- **No payment/refund mutation in M3:** prevents false financial state; keeps clear M4 boundary.
+- **Raw-body webhook verification and DB-backed idempotency:** prevents signature bypass, replay outside tolerance, and cross-process duplicate processing (Redis-only or in-memory dedupe would not be authoritative).
+- **One authoritative payment per order:** matches the challenge's single-charge mock provider; multiple future attempts would require a separate attempt/ledger model.
+- **Refund reconciliation flag, not refund execution:** avoids falsely claiming a refund happened.
+- **No transactional outbox in M4:** not required until dispatch event publication in M5.
 - **Rider endpoints blocked:** avoids insecure placeholder authorization before assignment model exists.
 
 ## 11. Future Evolution
 
-- **M4 Payments:** payment records, provider webhook verification, idempotent payment events, refunds, transactional outbox.
+- **M4 Payments (complete):** payment records, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation flag.
 - **M5 Dispatch:** rider assignment/offers, dispatch state, rider-only pickup/delivery authorization.
 - **M6 Tracking:** location ingestion, ETA, customer timeline/read models.
 - **Scale hardening:** rate limiting, idempotency key TTL/archive policy, list endpoints with keyset pagination, load tests, observability metrics/tracing.

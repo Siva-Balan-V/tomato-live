@@ -328,8 +328,59 @@ Terminal: `DELIVERED`, `CANCELLED`. No transitions out of terminal states.
 - Public/admin provisioning responses never include password hashes or owner credentials.
 - Order read uses `404` for unauthorized access to prevent resource enumeration.
 
-## 9. Compatibility Notes
+## 9. Payment Webhook (M4)
 
-- M3 has no order list endpoint; clients fetch by known order ID.
-- Payment capture/refund APIs are not exposed in M3; `payment_status` remains `PENDING` unless set by trusted internal flow.
+### POST `/api/payments/webhook`
+Provider-to-API endpoint. **No JWT required**; authentication is the verified HMAC signature.
+
+**Required header**
+```http
+X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 signature>
+```
+Signature is `HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<raw body bytes>")` (hex lowercase/uppercase accepted; constant-time comparison). The timestamp must be within `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` (default `300`) of server time. The exact raw HTTP body bytes received must be signed; reserialized JSON will fail verification. Maximum body size: `65536` bytes.
+
+**Request payload (exact challenge format)**
+```json
+{
+  "id": "evt_payment_001",
+  "type": "payment.succeeded",
+  "data": {
+    "order_id": "order-uuid",
+    "amount": 25.50
+  }
+}
+```
+- `id`: `1-128` chars matching `^[A-Za-z0-9._:-]+$`.
+- `type`: only `payment.succeeded` is supported; any other type is rejected with `422`.
+- `data.order_id`: valid UUID.
+- `data.amount`: positive decimal in **currency units** (e.g. `25.50` USD), at most two decimal places, finite. Numeric JSON values are parsed directly to `Decimal` (no float rounding). Decimal strings are additionally accepted for compatibility.
+- Extra fields are forbidden; no client-provided currency or payment status is trusted. Currency is derived from `orders.currency`.
+
+**Responses (`200`)**
+```json
+{"status": "processed"}
+```
+- `processed`: first authoritative confirmation for this order.
+- `already_processed`: fresh signed retry of the same `(provider, provider_event_id)` with equivalent verified payload.
+- `duplicate_confirmation`: authenticated distinct event ID for an already paid order; no new payment, no order lifecycle change.
+
+**Errors**
+| Status | Condition |
+|---:|---|
+| 401 | Missing, malformed, invalid, expired or future-out-of-tolerance signature |
+| 404 | Authenticated event references an unknown order |
+| 409 | Amount mismatch with `orders.total`, or same event ID reused with different payload |
+| 413 | Body exceeds `65536` bytes |
+| 422 | Malformed JSON, invalid/missing fields, invalid precision, unsupported event type |
+| 503 | `PAYMENT_WEBHOOK_SECRET` missing or retryable transaction failure |
+
+**Amount verification:** `data.amount` must exactly equal the authoritative `orders.total` (`Numeric(12,2)` Decimal). `25.5` and `25.50` are equivalent; `25.49`, `25.51`, `0`, `-25.50`, `25.501` are rejected. No cents/minor-unit conversion.
+
+**Idempotency:** `payment_webhook_events` has a unique constraint on `(provider, provider_event_id)` and stores a semantic SHA-256 fingerprint of `(event_type, order_id, normalized amount)`. Fresh signature timestamps do not affect fingerprint equality. Rejected events roll back completely and remain retryable.
+
+**State integration:** confirming payment sets `orders.payment_status=SUCCEEDED` while leaving `orders.status=PLACED`. Restaurant acceptance then becomes permitted. Paid cancellations set `payments.refund_required=true`; no actual refund is executed.
+
+## 10. Compatibility Notes
+
+- M3/M4 have no public payment status mutation endpoint; `payment_status` is changed only by the verified webhook.
 - Rider pickup/delivery endpoints are intentionally unavailable until dispatch assignment (M5).
