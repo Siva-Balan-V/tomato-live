@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     rider_search_max_radius_km: float = Field(default=50.0, gt=0, le=500)
     rider_search_max_candidates: int = Field(default=50, ge=1, le=500)
     redis_socket_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    dispatch_retry_delay_seconds: float = Field(default=2.0, gt=0, le=60)
+    dispatch_search_radius_km: float = Field(default=5.0, gt=0, le=50)
+    outbox_claim_lease_seconds: int = Field(default=60, ge=5, le=600)
+    outbox_batch_size: int = Field(default=50, ge=1, le=200)
+    outbox_poll_interval_seconds: float = Field(default=1.0, gt=0, le=30)
 
     @field_validator("rider_redis_key_prefix")
     @classmethod

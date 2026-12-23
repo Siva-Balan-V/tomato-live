@@ -60,7 +60,7 @@ def evaluate_transition(
     actor_id: UUID | None,
     reason: str | None = None,
 ) -> tuple[bool, str, str]:
-    if actor_role == UserRole.RIDER:
+    if actor_role == UserRole.RIDER and (assigned_rider_id is None or assigned_rider_id != actor_id):
         return False, "FORBIDDEN", "Rider transitions require dispatch assignment"
     if current == target:
         return False, "CONFLICT", f"Order already in {current.value} status"
@@ -77,6 +77,8 @@ def evaluate_transition(
     if target == OrderStatus.READY:
         if not is_order_restaurant:
             return False, "FORBIDDEN", "Only the owning restaurant may mark orders ready"
+        if payment_status != PaymentStatus.SUCCEEDED:
+            return False, "PAYMENT_NOT_CONFIRMED", "Payment not confirmed"
         return True, "OK", ""
 
     if target == OrderStatus.CANCELLED:

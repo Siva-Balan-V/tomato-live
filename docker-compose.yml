@@ -20,19 +20,29 @@ services:
 
   worker:
     build: .
-    command: celery -A app.workers.celery_app.celery_app worker --loglevel=info
+    command: celery -A app.workers.celery_app:celery_app worker --loglevel=info --queues=celery
     env_file:
       - .env
-    environment:
+    environment: &worker_environment
       DATABASE_URL: postgresql+psycopg://tomato:tomato@postgres:5432/tomato_live
       REDIS_URL: redis://redis:6379/0
-    depends_on:
+    depends_on: &worker_dependencies
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    volumes:
+    volumes: &worker_volumes
       - .:/app
+
+  outbox-relay:
+    build: .
+    command: python -m app.workers.outbox_relay
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment: *worker_environment
+    depends_on: *worker_dependencies
+    volumes: *worker_volumes
 
   postgres:
     image: postgres:16-alpine
@@ -52,8 +62,11 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: redis-server --appendonly yes --appendfsync always
     ports:
       - "6379:6379"
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -62,3 +75,4 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:

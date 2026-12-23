@@ -16,8 +16,8 @@
 | M2 | Complete | Identity & access | User model/migration, register/login/me, JWT auth, RBAC deps, auth tests |
 | M3 | Complete | Restaurant & order core | Restaurant/menu domain, admin provisioning, idempotent order create, order read, state machine, M3 migrations/tests/docs |
 | M4 | Complete | Payments | Payment model, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation |
-| M5 | Complete (M5.1 location/availability; dispatch deferred) | Rider location & availability foundation | Rider provisioning/profile, availability, Redis GEO last-known location + freshness, nearby-eligible lookup for M6 dispatch |
-| M6 | Planned | Dispatch & order assignment | Offers/assignment, rider accept/decline, pickup/delivery by assigned rider using M5 eligibility |
+| M5 | Complete (M5.1 location/availability) | Rider location & availability foundation | Rider provisioning/profile, availability, Redis GEO last-known location and freshness, internal nearby lookup |
+| M6 | Verified in the worktree (uncommitted) | Dispatch & order assignment | Paid `READY` trigger, outbox relay and Celery search, expiring offers, rider acceptance, assigned-rider pickup/delivery |
 | M7 | Planned | Tracking & customer experience / hardening | Tracking timeline/ETA, rate limits, observability, load tests, ops runbooks |
 
 ## 3. Completed Work
@@ -41,7 +41,7 @@
 - **Restaurant/menu APIs:** list/detail/menu list/update/create/update item with ownership and visibility rules.
 - **Order create:** idempotency key required, canonical fingerprint, duplicate-item normalization, server-side Decimal pricing, atomic tx + row locks.
 - **Order read:** authorized access only; 404 anti-enumeration.
-- **State machine:** centralized transitions, payment-confirmed acceptance, cancellation reason/policy, rider transitions blocked.
+- **State machine:** centralized transitions, payment-confirmed acceptance, cancellation reason/policy. Rider transitions were deferred until M6.
 - **Verification:** unit tests, real PostgreSQL integration/concurrency/migration/query-budget tests, Docker/API smoke, README and docs.
 
 ## 4. M4 — Payments (Complete)
@@ -59,7 +59,7 @@
 
 ### Deferred by design
 - Real payment provider integration, actual fund transfers and refund execution.
-- Transactional outbox and dispatch event publication (introduced with M5 dispatch architecture).
+- Transactional outbox and dispatch event publication (introduced in M6).
 - Admin/support payment lookup APIs.
 
 ## 5. M5 — Rider Location and Availability (Complete, M5.1)
@@ -71,7 +71,7 @@
 - Admin provisioning (`POST /api/admin/riders`) and admin rider updates; rider self profile/availability endpoints; ownership/admin authorization.
 - `POST /api/riders/{rider_id}/location` with strict lat/lng validation, rider-only ownership, Redis-only atomic Lua update (GEO + last_seen ZSET + location HASH), server-controlled timestamps, older-update protection.
 - Freshness rule: eligible only when last_seen age < `RIDER_LOCATION_TTL_SECONDS` (default 60s); missing heartbeat/inactive/unavailable/Redis unavailable excluded (fail closed).
-- Internal `find_nearby_eligible_riders` for M6: bounded GEOSEARCH, over-fetch + eligibility/freshness filtering, nearest-first deterministic ordering, no assignment/capacity reservation.
+- Internal `find_nearby_eligible_riders` helper: capped `GEOSEARCH` with eligibility/freshness filtering and no assignment or capacity reservation. M6 uses the underlying location store and freshness rule, not this capped helper.
 - Simulator `scripts/simulate_riders.py` with diagnostics/JSON summary; Docker/Postgres/Redis integration + unit tests.
 
 ### Verification (2026-12-23)
@@ -80,27 +80,26 @@
 - 100 riders / 60s / 5s (concurrency 50, timeout 20s): 1200/1200 first-attempt success, p95 390.72ms, p99 1211.93ms, max 2584.21ms. Initial 100-rider burst at concurrency 100/10s timeout produced 6 initialization ReadTimeouts (diagnostics captured); no silent success.
 - Offline recovery: stopped riders excluded after TTL; active riders remained eligible; resumed riders became eligible after fresh ping.
 
-### Deferred to M6+
-- Dispatch assignment/offers/accept-decline, order-rider binding, pickup/delivery transition enablement, capacity reservation/consumption, route optimization, tracking timeline/websocket.
+## 6. M6 — Dispatch and Order Assignment
 
-## 6. M6 — Tracking and Read Models
+**Objective:** assign paid `READY` orders asynchronously and limit fulfillment to the assigned rider.
 
-**Objective:** expose reliable delivery progress.
+### Implemented in the worktree
+- Migration `a7f3d91c0b42` adds jobs, offers, assignments, and the transactional outbox. The paid `READY` transition records the job and initial event together, with no inline search or broker publish. The relay publishes due events to Celery and reconciles overdue work.
+- The worker searches the complete Redis GEO radius before evaluating bounded candidate batches for fresh location, availability, active rider/account, and remaining capacity. Unsuccessful searches schedule another attempt.
+- Riders can list and accept their own offers. Offers expire exactly 30 seconds after creation, do not reserve capacity, and cannot be accepted at or after the deadline. Acceptance atomically assigns the order; pickup and delivery use the existing order status API.
+- `ACTIVE` and `PICKED_UP` assignments occupy capacity. Availability changes never release assignments. Admin deactivation requires zero capacity-consuming assignments, and capacity cannot be reduced below their count. Workflow locks follow order → job → offer → assignment → rider → user, skipping absent or unneeded levels.
 
-### Scope
-- Rider location ping ingestion (bounded rate).
-- ETA calculation service (simple distance/time heuristic first).
-- Order timeline projection/read model for customer/restaurant/admin.
-- Optional websocket/SSE channel (after polling baseline).
+### Verification
+- The built Docker image passed 208 tests without skips. Alembic reported one head, `a7f3d91c0b42`, with no drift. The real Redis/Celery tests covered natural offer expiration and replacement, duplicate delivery, and retry recovery. A separate Compose smoke verified resumption after relay and worker restarts. See [development checkpoint](development-checkpoint.md).
 
-### Exit criteria
-- Location updates authenticated and authorized.
-- Stale/out-of-order pings handled safely.
-- Timeline matches status history and assignment events.
+### Out of scope
+- Public decline, manual reassignment, route optimization, ETA, and live tracking.
 
-## 7. M7 — Production Hardening
+## 7. M7 — Tracking and Production Hardening
 
 ### Scope
+- Order timeline/read model, ETA, and optional websocket/SSE after a polling baseline.
 - Rate limiting (auth, order create, status updates).
 - Structured logging, metrics, tracing, alerting.
 - Load/perf tests for order-create and status-transition hot paths.
@@ -136,10 +135,6 @@
 
 ## 10. Suggested Next Execution Order
 
-1. **M4.1** Payment domain model + migration + internal status API (trusted).
-2. **M4.2** Provider adapter + webhook signature verification + idempotent event handling.
-3. **M4.3** Refund workflow for cancelled paid orders.
-4. **M4.4** Outbox + worker consumers for side effects.
-5. **M5.1** Rider assignment model + admin/dispatch controls.
-6. **M5.2** Enable rider pickup/delivery transitions with assignment checks.
-7. **M6/M7** Tracking, pagination, rate limits, load tests, observability.
+1. **M6:** Finish dispatch verification, including migration checks, concurrency, and relay/worker smoke testing.
+2. **M7:** Tracking read models and ETA, then pagination, rate limits, load tests, and observability.
+3. **Payments backlog:** Real provider and refund execution for cancelled paid orders.

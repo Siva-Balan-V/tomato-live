@@ -8,7 +8,8 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M2 (complete):** User model + Alembic migration, customer registration/login, JWT auth, `/api/auth/me`, role-based authorization dependencies, unit + real PostgreSQL integration tests.
 - **M3 (complete):** Restaurant/menu domain, controlled admin restaurant provisioning, order/order-item/history/idempotency models, idempotent `POST /api/orders`, authorized `GET /api/orders/{id}`, strict state-machine `POST /api/orders/{id}/status`, migrations, unit + real PostgreSQL integration/concurrency tests.
 - **M4 (complete):** Payment and persistent webhook event models, signed `POST /api/payments/webhook`, raw-body HMAC verification, timestamp tolerance, Decimal amount verification, durable idempotency/concurrency control, cancellation reconciliation flag, Alembic migration, mock provider simulator, unit + real PostgreSQL integration tests.
-- **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby-eligible rider lookup for M6 dispatch, simulator, unit + real PostgreSQL/Redis integration tests.
+- **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby lookup, simulator, unit + real PostgreSQL/Redis integration tests.
+- **M6 (verified, uncommitted):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
 
 ## Architecture
 
@@ -59,10 +60,12 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
    - `RIDER_REDIS_KEY_PREFIX` (default `tomato`)
    - `RIDER_SEARCH_DEFAULT_RADIUS_KM` / `RIDER_SEARCH_MAX_RADIUS_KM` / `RIDER_SEARCH_MAX_CANDIDATES`
    - `REDIS_SOCKET_TIMEOUT_SECONDS` (default `2`)
+   - `DISPATCH_SEARCH_RADIUS_KM` (default `5`) / `DISPATCH_RETRY_DELAY_SECONDS` (default `2`)
+   - `OUTBOX_POLL_INTERVAL_SECONDS` (default `1`) / `OUTBOX_BATCH_SIZE` (default `50`) / `OUTBOX_CLAIM_LEASE_SECONDS` (default `60`)
 
 Notes:
 - Local app (running on host) should use `localhost` for Postgres/Redis.
-- Docker Compose `api`/`worker` services override hostnames to `postgres`/`redis` and pass `PAYMENT_WEBHOOK_SECRET` / `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` from the host environment (or `.env` interpolation).
+- Docker Compose `api`, `worker`, and `outbox-relay` use the `postgres`/`redis` service hostnames. The API takes `PAYMENT_WEBHOOK_SECRET` / `PAYMENT_WEBHOOK_TOLERANCE_SECONDS` from the host environment (or `.env` interpolation).
 - For the evaluation deployment, set `PAYMENT_WEBHOOK_SECRET` to the challenge-provided evaluation webhook secret via the deployment environment (e.g. `PAYMENT_WEBHOOK_SECRET=<evaluation-secret>`); never commit real secrets and never rely on an application default. If unset, webhook requests return `503` rather than bypassing verification.
 
 ## Local development (host Python)
@@ -84,6 +87,13 @@ source .venv/bin/activate
 celery -A app.workers.celery_app.celery_app worker --loglevel=info
 ```
 
+Run the outbox relay in another shell so committed dispatch events reach the worker:
+
+```bash
+source .venv/bin/activate
+python -m app.workers.outbox_relay
+```
+
 ## Docker Compose
 
 Start infrastructure only:
@@ -92,7 +102,7 @@ Start infrastructure only:
 docker compose up -d postgres redis
 ```
 
-Start full stack (API + worker + infra):
+Start full stack (API + worker + outbox relay + infrastructure):
 
 ```bash
 docker compose up -d --build
@@ -241,7 +251,7 @@ erDiagram
 | `customer` | Discover active restaurants/menu, create orders, read own orders, cancel own `PLACED` orders |
 | `restaurant` | Manage only own restaurant/menu, read own restaurant's orders, accept paid `PLACED` orders, mark `ACCEPTED` orders `READY`, cancel `PLACED`/`ACCEPTED` orders |
 | `admin` | Bootstrap/provision restaurant accounts, view all restaurants/orders (including inactive), deactivate restaurants, cancel `PLACED`/`ACCEPTED` orders |
-| `rider` | No arbitrary order access or status updates in M3; assignment-aware access arrives with dispatch |
+| `rider` | Can read orders tied to their own active, picked-up, or completed assignments; pickup/delivery require a current assignment |
 
 Admins do **not** bypass payment confirmation or state-machine rules (cannot accept or mark ready).
 
@@ -343,7 +353,7 @@ GET /api/orders/{order_id}
 Authorization: Bearer <jwt>
 ```
 
-Returns `id`, `status`, `total`, `payment_status`, monetary breakdown, delivery details, `items`, lifecycle timestamps, and `status_history`. Unauthorized access returns `404` consistently (prevents ID enumeration); riders cannot read arbitrary orders until assignment exists.
+Returns `id`, `status`, `total`, `payment_status`, monetary breakdown, delivery details, `items`, lifecycle timestamps, and `status_history`. Unauthorized access returns `404` (including attempts to read orders offered but not assigned to the rider).
 
 ### Order status API and state machine
 
@@ -366,12 +376,12 @@ For cancellations:
 | --- | --- | --- |
 | `PLACED → ACCEPTED` | Owning restaurant | `payment_status = SUCCEEDED`; sets `accepted_at` |
 | `PLACED → CANCELLED` | Owning customer, owning restaurant, admin | Non-empty `reason`; sets `cancelled_at` |
-| `ACCEPTED → READY` | Owning restaurant | Sets `ready_at` |
+| `ACCEPTED → READY` | Owning restaurant | `payment_status = SUCCEEDED`; sets `ready_at` and records dispatch work atomically |
 | `ACCEPTED → CANCELLED` | Owning restaurant, admin | Non-empty `reason`; customer cannot cancel after acceptance |
-| `READY → PICKED_UP` | Assigned rider only | Structurally validated; blocked on public API until dispatch assignment exists |
-| `PICKED_UP → DELIVERED` | Assigned rider only | Structurally validated; blocked on public API until dispatch assignment exists |
+| `READY → PICKED_UP` | Assigned rider only | Assignment changes from `ACTIVE` to `PICKED_UP` |
+| `PICKED_UP → DELIVERED` | Assigned rider only | Assignment changes from `PICKED_UP` to `COMPLETED`, freeing capacity |
 
-`DELIVERED` and `CANCELLED` are terminal; cancellation after pickup is rejected. Repeated same-state requests return `409` with no duplicate history. Invalid or stale transitions return `409`; unauthorized actor actions return `403`; missing resource returns `404`.
+`DELIVERED` and `CANCELLED` are terminal. Cancellation is not allowed from `READY` onward. Repeated same-state requests return `409` with no duplicate history. Invalid or stale transitions return `409`; unauthorized actions return `403`. For missing orders, rider status requests return `403` and other callers receive `404`.
 
 ```mermaid
 stateDiagram-v2
@@ -380,22 +390,21 @@ stateDiagram-v2
     PLACED --> CANCELLED: customer / restaurant / admin, reason
     ACCEPTED --> READY: owning restaurant
     ACCEPTED --> CANCELLED: restaurant / admin, reason
-    READY --> PICKED_UP: assigned rider only (M4/M5)
-    PICKED_UP --> DELIVERED: assigned rider only (M4/M5)
-    ACCEPTED --> [*]
+    READY --> PICKED_UP: assigned rider only
+    PICKED_UP --> DELIVERED: assigned rider only
     DELIVERED --> [*]
     CANCELLED --> [*]
 ```
 
 ### Payment-status separation and cancellation policy
 
-`payment_status` (`PENDING`, `SUCCEEDED`, `FAILED`) is independent of `status`. Orders are created `PENDING`; there is no insecure mark-paid endpoint and no webhook processing in M3. M4 will introduce verified payment confirmation. Cancellations of paid orders preserve `payment_status = SUCCEEDED` and the payment record; refund execution and a future refund state belong to M4 (no false `REFUNDED` status is set).
+`payment_status` (`PENDING`, `SUCCEEDED`, `FAILED`) is independent of `status`. Orders start with payment `PENDING`; only the verified webhook confirms payment. Cancellations of paid orders preserve `payment_status = SUCCEEDED` and the payment record and set `refund_required` without executing a refund.
 
 ### Transactions, concurrency, and future boundaries
 
 - Order creation uses one PostgreSQL transaction: idempotency check, `SELECT ... FOR UPDATE` on the restaurant and requested menu items (sorted by id), server-side price calculation, inserts for order/items/initial history/idempotency record, commit.
 - Status updates use `SELECT ... FOR UPDATE` on the order row, validate state inside the transaction, update status/timestamps, insert one history row, commit. No Python in-memory locks are used.
-- PostgreSQL remains authoritative for order and payment state. No queue publishing or Celery tasks run inside order creation; M4/M5 will add a transactional outbox for verified payment and dispatch events.
+- PostgreSQL remains authoritative for order, payment, and dispatch state. Neither order creation nor payment confirmation starts dispatch. The paid `READY` transition writes the dispatch job and outbox event without publishing to the broker or searching inline.
 
 ## Payment webhooks (M4)
 
@@ -475,7 +484,7 @@ Unit tests use SQLite/in-memory or pure functions and need no PostgreSQL/Redis. 
 
 ```bash
 docker compose config --quiet
-docker compose up -d --build api worker
+docker compose up -d --build api worker outbox-relay
 docker compose exec -T api alembic current
 curl http://localhost:8000/health
 curl http://localhost:8000/ready
@@ -486,7 +495,7 @@ curl http://localhost:8000/openapi.json
 ### Known limitations and next integration points
 
 - Mock provider only: no real payment gateway, fund transfers, or refund execution; `refund_required` is a durable reconciliation flag. Distinct event IDs for an already paid order are recorded as duplicate confirmations and do not prove a second external charge was prevented.
-- No rider assignment, dispatch algorithm, offer expiry, ETA, or live tracking (M5/M6).
+- ETA and live tracking are not implemented.
 - No order-listing endpoints, cancellations after acceptance by customers, or administrative status overrides beyond the documented rules.
 - No load/throughput claims; 50,000 orders/day readiness is addressed via indexing, bounded queries, short transactions, and database-level concurrency control, not a full load simulation.
 
@@ -496,8 +505,8 @@ curl http://localhost:8000/openapi.json
 - `POST /api/admin/riders` (admin): provision rider user + rider profile (`max_capacity` 1..20).
 - `GET /api/riders/me` (rider): own profile.
 - `GET /api/riders/{rider_id}` (owner rider/admin): profile.
-- `PATCH /api/riders/{rider_id}/availability` (owner rider): toggle availability.
-- `PATCH /api/admin/riders/{rider_id}` (admin): update `is_active`/`is_available`/`max_capacity`.
+- `PATCH /api/riders/{rider_id}/availability` (owner rider): toggle eligibility for new work without releasing any assignment.
+- `PATCH /api/admin/riders/{rider_id}` (admin): update `is_active`/`is_available`/`max_capacity`. Deactivation requires no `ACTIVE` or `PICKED_UP` assignments; capacity cannot be lowered below that assignment count (`409`).
 - `POST /api/riders/{rider_id}/location` (owner rider): body `{"lat": <float>, "lng": <float>}`; returns `{"status":"updated","rider_id","last_seen_at"}`.
 
 Location semantics: Redis is source of truth for latest-known location/freshness (no PostgreSQL write per ping). Keys: `tomato:riders:geo` (GEO), `tomato:riders:last_seen` (ZSET epoch ms), `tomato:rider:{id}:location` (HASH). Updates are atomic via Redis Lua; server timestamp is authoritative; older updates do not overwrite newer state. Rider is online/eligible only when `age < RIDER_LOCATION_TTL_SECONDS` (default 60s). Missing heartbeat, Redis unavailable, inactive/unavailable rider/user => not eligible (fail closed; location update returns `503` on Redis failure).
@@ -550,8 +559,14 @@ Offline recovery (actual): 5 riders pinged, 2 stopped while 3 continued every 20
 - Redis unavailable: location update returns `503`; nearby search fails closed (no stale-eligible selection). Recovery: restore Redis; next fresh ping makes rider eligible.
 - PostgreSQL unavailable: rider auth/profile/search fails (DB error/503 depending path); no Redis-only eligibility decision is made.
 - Cleanup: stale entries removed by bounded batch (`cleanup_stale`, default/max-bounded) and lazy checks; cleanup does not remove fresher updates (timestamp-checked Lua). No background worker schedule is wired yet.
-- No dispatch assignment, offer/accept workflow, order-capacity reservation, route optimization, or live tracking websocket (M6+).
-- Capacity is static profile data (`max_capacity`); M6 must enforce remaining capacity atomically during assignment.
+
+## Dispatch & assignment (M6)
+
+- Migration `a7f3d91c0b42` adds `dispatch_jobs`, `rider_offers`, `order_assignments`, and `outbox_events`. A paid order entering `READY` records one job and its initial outbox event in the same transaction as the status change. The separate relay publishes due events to Celery and periodically reconciles overdue work; the API does not run rider search inline.
+- The worker searches the complete Redis GEO radius around the restaurant (capped by `RIDER_SEARCH_MAX_RADIUS_KM`), then checks freshness, active/available status, and remaining capacity in candidate batches of at most `RIDER_SEARCH_MAX_CANDIDATES`. It tries unoffered riders first, then least recently offered, with distance and rider ID as tie-breakers. No eligible candidate or Redis location failure schedules a retry.
+- `GET /api/riders/{rider_id}/offers` lists the owning rider's pending, unexpired offers. `POST /api/riders/{rider_id}/offers/{offer_id}/accept` atomically creates an assignment if the offer, order, and rider still qualify. An offer expires exactly 30 seconds after `offered_at`; at `expires_at` acceptance is already too late, even if the expiration task has not run. Pending offers do not consume capacity.
+- `ACTIVE` and `PICKED_UP` assignments consume capacity. Unavailability does not release assigned work or prevent the assigned rider from completing it. The dispatch lock order is order → job → offer → assignment → rider → user, skipping levels a workflow does not need.
+- No public decline endpoint, manual reassignment, route optimization, ETA, or live tracking in M6. See [API contracts](docs/api-contracts.md#11-dispatch-apis-m6) and [architecture](docs/architecture.md#82-dispatch-and-assignment-m6) for details.
 
 ## Health and readiness
 

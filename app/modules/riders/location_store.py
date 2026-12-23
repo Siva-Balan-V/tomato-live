@@ -216,6 +216,7 @@ class RiderLocationStore:
         longitude: float,
         radius_km: float,
         limit: int,
+        complete_radius: bool = False,
     ) -> list[dict[str, Any]]:
         lat, lng = normalize_coordinates(latitude, longitude)
         if not isfinite(radius_km) or radius_km <= 0:
@@ -239,7 +240,7 @@ class RiderLocationStore:
             unit="km",
             withdist=True,
             withcoord=True,
-            count=fetch_count,
+            count=None if complete_radius else fetch_count,
             sort="ASC",
         )
         candidates: list[dict[str, Any]] = []

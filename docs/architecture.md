@@ -12,18 +12,20 @@ M1–M3 prioritize correctness, data integrity, and clear boundaries over premat
 flowchart LR
     C[Client / Admin CLI] -->|HTTP JSON| API[FastAPI app]
     API -->|SQLAlchemy / psycopg| PG[(PostgreSQL)]
-    API -->|readiness ping| R[(Redis)]
-    W[Celery worker] -->|broker/result| R
-    W -->|future tasks| PG
-    API -. no M3 order events .-> W
+    API -->|readiness and rider location| R[(Redis)]
+    Relay[Outbox relay] -->|claim, reconcile, record publish outcome| PG
+    Relay -->|publish due Celery tasks| R
+    W[Celery worker] -->|consume tasks and search GEO| R
+    W -->|dispatch jobs and offers| PG
 ```
 
-| Component | Responsibility | M3 status |
+| Component | Responsibility | Runtime role |
 |---|---|---|
 | FastAPI API (`app.main`) | HTTP routing, auth, validation, domain orchestration | Active |
 | PostgreSQL | Durable source of truth, constraints, transactions, locks | Active |
-| Redis | Readiness dependency; Celery broker/backend | Active (broker/ready) |
-| Celery worker | Background jobs | Running scaffold; no M3 order tasks |
+| Redis | Rider location/freshness and Celery broker/backend | Active |
+| Celery worker | Dispatch search and offer expiration | M6 |
+| Outbox relay | Publish due dispatch events and reconcile overdue workflows | M6 |
 | Admin CLI (`scripts/bootstrap_admin.py`) | Controlled initial admin creation | Active |
 
 ## 3. Module Layout
@@ -38,8 +40,9 @@ app/
     users/      user model + schemas
     restaurants/ provisioning, restaurant/menu APIs
     orders/     order models/schemas/service/state machine/router
-    payments|riders|dispatch|tracking|support  routers/placeholders for future milestones
-  workers/      Celery app/tasks
+    payments|riders|dispatch  payment, rider presence, dispatch workflows
+    tracking|support          future milestones
+  workers/      Celery app/tasks and outbox relay
 scripts/        bootstrap_admin.py
 tests/          unit + integration (real PostgreSQL)
 ```
@@ -249,8 +252,8 @@ stateDiagram-v2
     PLACED --> CANCELLED: customer/restaurant/admin + reason
     ACCEPTED --> READY: restaurant owner
     ACCEPTED --> CANCELLED: restaurant/admin + reason
-    READY --> PICKED_UP: assigned rider only (M5)
-    PICKED_UP --> DELIVERED: assigned rider only (M5)
+    READY --> PICKED_UP: assigned rider only
+    PICKED_UP --> DELIVERED: assigned rider only
     DELIVERED --> [*]
     CANCELLED --> [*]
 ```
@@ -261,7 +264,7 @@ Transition handling:
 - On success: update status/timestamp, append `order_status_history`, commit.
 - Repeated or stale transitions return 409; unauthorized mutations return 403.
 
-## 7. Authorization Matrix (M3)
+## 7. Order and Restaurant Authorization Matrix
 
 | Action | Customer | Restaurant owner | Rider | Admin |
 |---|---:|---:|---:|---:|
@@ -271,11 +274,11 @@ Transition handling:
 | Manage own restaurant/menu | No | Yes (own) | No | Yes |
 | Deactivate restaurant | No | No | No | Yes |
 | Create order | Yes | No | No | No |
-| Read order | Own only | Own restaurant only | No (until assignment) | Yes |
+| Read order | Own only | Own restaurant only | Own `ACTIVE`, `PICKED_UP`, or `COMPLETED` assignment | Yes |
 | Accept/Ready | No | Own restaurant | No | No (no rule bypass) |
 | Cancel PLACED | Own order | Own restaurant | No | Yes |
 | Cancel ACCEPTED | No | Own restaurant | No | Yes |
-| Pickup/Deliver | No | No | Assigned only (future) | No |
+| Pickup/Deliver | No | No | Assigned only | No |
 
 ### 6.4 Payment webhook processing (M4)
 ```mermaid
@@ -308,7 +311,7 @@ Cancellation reconciliation:
 - Concurrent payment and cancellation serialize on the `orders` row lock.
 - No actual refund execution exists; `refund_required` is a durable reconciliation flag only.
 
-## 8. API Surface (M3 + M4 + M5.1)
+## 8. API Surface (through M6)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -334,13 +337,15 @@ Cancellation reconciliation:
 | GET | `/api/riders/{rider_id}` | rider owner/admin | Rider profile |
 | PATCH | `/api/riders/{rider_id}/availability` | rider owner | Update availability |
 | POST | `/api/riders/{rider_id}/location` | rider owner | Update latest known location (Redis) |
+| GET | `/api/riders/{rider_id}/offers` | rider owner | List pending, unexpired offers |
+| POST | `/api/riders/{rider_id}/offers/{offer_id}/accept` | rider owner | Accept offer and create assignment |
 
 ### 8.1 Rider location/availability (M5.1)
 
 - PostgreSQL `riders` table stores rider identity/capacity/active/available state linked 1:1 to a `users` row with role `rider`.
 - Redis stores latest-known location state only (no PostgreSQL writes per ping): `tomato:riders:geo` (GEOSET), `tomato:riders:last_seen` (ZSET epoch ms), `tomato:rider:{id}:location` (HASH). Writes use one Lua script for atomic GEO+ZSET+HASH update and stale-older-than-current protection.
 - Freshness rule: online/eligible only when last_seen age < `RIDER_LOCATION_TTL_SECONDS` (default 60). Missing heartbeat or Redis unavailable => not eligible (fail closed); location update returns 503 on Redis failure.
-- Nearby eligibility lookup is internal for M6: `GEOSEARCH` + bounded candidate count + DB eligibility/capacity checks + freshness filter. It does not assign orders or reserve capacity.
+- The M5.1 `find_nearby_eligible_riders` helper is an internal, capped, read-only lookup. It does not check occupied capacity or reserve it. M6 uses the location store and freshness rule directly, with its own candidate and capacity checks.
 
 ```mermaid
 flowchart LR
@@ -348,9 +353,21 @@ flowchart LR
     API -->|auth + rider ownership + coord validation| RiderService
     RiderService -->|Lua: GEOADD + ZADD last_seen + HSET location| Redis
     RiderService -->|profile/capacity/active checks| PostgreSQL
-    DispatchM6 -->|find_nearby_eligible_riders| RiderService
-    RiderService -->|GEOSEARCH + freshness/eligibility filter| Redis
+    Worker[Dispatch worker] -->|full-radius GEOSEARCH and batched heartbeat lookup| Redis
+    Worker -->|rider/user eligibility and occupied capacity| PostgreSQL
 ```
+
+### 8.2 Dispatch and Assignment (M6)
+
+**Trigger and persistence.** Only the owning restaurant can move a paid (`SUCCEEDED`) order from `ACCEPTED` to `READY`. The status, history, job, and `DISPATCH_REQUESTED` outbox event commit together. Order creation and payment confirmation do not start dispatch. No request handler searches Redis GEO, calls the worker, or publishes to Celery inline as part of dispatch. Migration `a7f3d91c0b42` adds `dispatch_jobs`, `rider_offers`, `order_assignments`, and `outbox_events`. Database constraints enforce one job per order, one pending offer per job, one assignment per offer, and at most one current (`ACTIVE` or `PICKED_UP`) assignment per order.
+
+**Search and offer lifetime.** The worker rechecks the paid `READY` state and the job's due time. It uses the restaurant coordinates and the smaller of `DISPATCH_SEARCH_RADIUS_KM` and `RIDER_SEARCH_MAX_RADIUS_KM`. Redis `GEOSEARCH` returns the complete radius without a `COUNT` cap, so a crowded near prefix cannot hide farther candidates. The worker prefers riders not yet offered this job, then least recently offered, with distance and rider ID as tie-breakers. It evaluates batches of up to `RIDER_SEARCH_MAX_CANDIDATES`, reading heartbeats per batch and checking freshness, active/available rider and active rider account, and remaining capacity. The bound applies to candidate evaluation batches, not the GEO result size. No eligible candidate or a Redis location error schedules a retry. A pending offer consumes no capacity and expires exactly 30 seconds after `offered_at`, using PostgreSQL wall-clock time. Its expiration event is due at `expires_at`; acceptance is rejected at or after that timestamp regardless of task timing.
+
+**Acceptance and capacity.** Acceptance rechecks the offer, job, paid `READY` order, rider/account eligibility, and occupied capacity under row locks. A successful accept marks the offer `ACCEPTED`, the job `ASSIGNED`, and creates an `ACTIVE` assignment without changing order status. Replaying the same accepted offer returns its existing assignment. Expired or invalidated pending offers schedule a retry. Pickup changes the assignment to `PICKED_UP`; delivery changes it to `COMPLETED` and frees capacity. Rider or admin availability changes never release an assignment or gate fulfillment of existing work. Admin deactivation is rejected while any `ACTIVE` or `PICKED_UP` assignment exists, and admin capacity changes cannot set capacity below that count. Existing public cancellation rules are unchanged: no `READY` or post-pickup cancellation. When cancellation cleanup runs, it cancels an existing job, pending offer, and current assignment if present.
+
+**Lock protocol.** Acquire workflow row locks in order → job → offer → assignment → rider → user order, skipping absent or unneeded levels. For example, pickup/delivery use order → assignment → rider → user, while rider availability and admin edits use rider → user. The shared rider/account locks serialize capacity checks and updates across different orders. Outbox claims use separate transactions.
+
+**Relay and recovery.** The `outbox-relay` process polls PostgreSQL for due events and expired claims. It claims a bounded batch using row locks and leases, commits before broker I/O, renews a live lease before sending, and records the outcome only for the matching claim token. Publish failures return to pending with bounded backoff. A crash after broker send but before recording success can cause duplicate delivery; worker state and time checks make stale or duplicate tasks safe. The relay also runs reconciliation on startup and roughly every 30 seconds, resolving overdue offers and recovering stalled due work. Neither polling nor reconciliation changes the exact offer acceptance deadline.
 
 ## 9. Observability, Testing, and Verification
 
@@ -373,12 +390,12 @@ flowchart LR
 - **Raw-body webhook verification and DB-backed idempotency:** prevents signature bypass, replay outside tolerance, and cross-process duplicate processing (Redis-only or in-memory dedupe would not be authoritative).
 - **One authoritative payment per order:** matches the challenge's single-charge mock provider; multiple future attempts would require a separate attempt/ledger model.
 - **Refund reconciliation flag, not refund execution:** avoids falsely claiming a refund happened.
-- **No transactional outbox in M4:** not required until dispatch event publication in M5.
-- **Rider endpoints blocked:** avoids insecure placeholder authorization before assignment model exists.
+- **Transactional outbox in M6:** the database commit is independent of broker availability; publication can be retried by the relay.
+- **Assignment-based authorization:** receiving an offer alone does not grant order access or fulfillment permissions.
 
 ## 11. Future Evolution
 
 - **M4 Payments (complete):** payment records, persistent webhook events, raw-body HMAC verification, idempotent processing, cancellation reconciliation flag.
-- **M5.1 Rider location/availability (complete):** rider profiles/provisioning, availability, Redis GEO freshness, internal nearby-eligible lookup contract for dispatch.
-- **M6 Dispatch:** assignment/offers, dispatch state, rider-only pickup/delivery authorization, capacity reservation using M5.1 eligibility.
+- **M5.1 Rider location/availability (complete):** rider profiles/provisioning, availability, Redis GEO freshness, and an internal nearby lookup.
+- **M6 Dispatch (verified in the worktree):** asynchronous search, expiring rider offers, capacity-aware assignment, and assigned-rider fulfillment.
 - **M7 Tracking/hardening:** location-ingestion history if needed, ETA, customer timeline/read models, rate limiting, load tests, observability metrics/tracing.

@@ -276,7 +276,7 @@ Rules:
 ### GET `/api/orders/{order_id}`
 **Auth:** Bearer token.
 
-**Authorization:** order customer, owning restaurant owner, or admin. Riders/other users receive `404`.
+**Authorization:** order customer, owning restaurant owner, admin, or a rider with their own `ACTIVE`, `PICKED_UP`, or `COMPLETED` assignment for this order. An offer alone does not grant access. Other users receive `404`.
 
 **Response `200`:** `OrderResponse`.
 
@@ -299,7 +299,7 @@ Rules:
 
 **Response `200`:** updated `OrderResponse` including appended `status_history`.
 
-**Errors:** `401`, `403` unauthorized actor, `404` missing order, `409` invalid/stale transition, payment not confirmed, rider assignment required, missing cancellation reason, `422` validation.
+**Errors:** `401`, `403` unauthorized actor (including a rider without the required assignment), `404` missing order for non-rider callers, `409` invalid/stale transition, payment not confirmed, or missing cancellation reason, `422` validation. Rider callers also receive `403` for a missing order.
 
 ## 6. State Machine Contract
 
@@ -307,12 +307,12 @@ Rules:
 |---|---|---|---|
 | PLACED | ACCEPTED | Owning restaurant | `payment_status` must be `SUCCEEDED` |
 | PLACED | CANCELLED | Customer owner, owning restaurant, admin | reason required |
-| ACCEPTED | READY | Owning restaurant | — |
+| ACCEPTED | READY | Owning restaurant | Payment must be `SUCCEEDED`; records dispatch job and outbox event atomically |
 | ACCEPTED | CANCELLED | Owning restaurant, admin | reason required |
-| READY | PICKED_UP | Assigned rider only | blocked in M3 public API |
-| PICKED_UP | DELIVERED | Assigned rider only | blocked in M3 public API |
+| READY | PICKED_UP | Assigned rider only | `ACTIVE` assignment becomes `PICKED_UP` |
+| PICKED_UP | DELIVERED | Assigned rider only | `PICKED_UP` assignment becomes `COMPLETED`; frees capacity |
 
-Terminal: `DELIVERED`, `CANCELLED`. No transitions out of terminal states.
+Terminal: `DELIVERED`, `CANCELLED`. No transitions out of terminal states. There is no `READY → CANCELLED` or post-pickup cancellation. Assignment transitions and order status/history changes commit together. The rider and linked account must remain active, but the rider need not be available for new work to finish an existing assignment.
 
 ## 7. Enums
 
@@ -350,10 +350,10 @@ Returns own rider profile. Errors: `401/403/404`.
 Returns rider profile. Errors: `401`, `403` wrong rider, `404` missing.
 
 ### PATCH `/api/riders/{rider_id}/availability` (owner rider)
-Request: `{"is_available": false}`. Rejects inactive riders (`409`). On unavailable, best-effort Redis geo/heartbeat cleanup is attempted. Errors: `401/403/404/409/422`.
+Request: `{"is_available": false}`. Rejects inactive riders (`409`). On unavailable, best-effort Redis geo/heartbeat cleanup is attempted. Availability affects new work only and never releases an assignment. Errors: `401/403/404/409/422`.
 
 ### PATCH `/api/admin/riders/{rider_id}` (admin)
-Request may include `is_active`, `is_available`, `max_capacity`. Admin deactivation also deactivates linked user account. Inactive/unavailable profiles are removed from Redis candidate structures best-effort. Errors: `401/403/404/422`.
+Request may include `is_active`, `is_available`, `max_capacity`. Deactivation also deactivates the linked user account and is allowed only when there are no `ACTIVE` or `PICKED_UP` assignments. Deactivation with such assignments, or reducing `max_capacity` below their count, returns `409`. Setting `is_available: false` does not release assignments. Inactive/unavailable profiles are removed from Redis candidate structures best-effort. Errors: `401/403/404/409/422`.
 
 ### POST `/api/riders/{rider_id}/location` (owner rider)
 Request:
@@ -374,12 +374,12 @@ Rules:
 
 Errors: `401`, `403`, `404`, `422`, `503`.
 
-### Nearby/eligibility lookup (internal M6 contract)
+### Nearby/eligibility lookup (internal M5.1 helper)
 `find_nearby_eligible_riders(lat, lng, radius_km, limit, now)` (service/internal, no public M5 endpoint):
 - uses Redis `GEOSEARCH` bounded by configured max radius/candidate count.
 - excludes stale riders (`age >= RIDER_LOCATION_TTL_SECONDS`), missing heartbeat, inactive/unavailable rider/user, and Redis-unavailable cases (fails closed).
 - returns deterministic nearest-first eligible candidates with `rider_id`, coords, `distance_km`, `last_seen_at`, `max_capacity`.
-- does not assign orders, mutate order state, reserve capacity, or create dispatch records (M6).
+- does not check occupied capacity, assign orders, mutate order state, reserve capacity, or create dispatch records. M6 dispatch uses the location store directly: complete-radius `GEOSEARCH`, then bounded candidate batches for freshness, eligibility, and capacity checks.
 
 ## 10. Payment Webhook (M4)
 
@@ -431,9 +431,26 @@ Signature is `HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<raw body bytes>")` (hex 
 
 **Idempotency:** `payment_webhook_events` has a unique constraint on `(provider, provider_event_id)` and stores a semantic SHA-256 fingerprint of `(event_type, order_id, normalized amount)`. Fresh signature timestamps do not affect fingerprint equality. Rejected events roll back completely and remain retryable.
 
-**State integration:** confirming payment sets `orders.payment_status=SUCCEEDED` while leaving `orders.status=PLACED`. Restaurant acceptance then becomes permitted. Paid cancellations set `payments.refund_required=true`; no actual refund is executed.
+**State integration:** confirming payment sets `orders.payment_status=SUCCEEDED` without changing `orders.status` or starting dispatch. Restaurant acceptance then becomes permitted for a `PLACED` order. Paid cancellations set `payments.refund_required=true`; no actual refund is executed.
 
-## 10. Compatibility Notes
+## 11. Dispatch APIs (M6)
 
-- M3/M4 have no public payment status mutation endpoint; `payment_status` is changed only by the verified webhook.
-- Rider pickup/delivery endpoints are intentionally unavailable until dispatch assignment (M5).
+Dispatch starts asynchronously when the owning restaurant moves a paid order to `READY`. The status request records the dispatch job and outbox event, but does not search for riders or publish to Celery inline. An offer lasts exactly 30 seconds from `offered_at` and is no longer valid at `expires_at`, even if the expiry worker has not run. An offer does not reserve capacity.
+
+### GET `/api/riders/{rider_id}/offers`
+
+**Auth:** Bearer token for the rider who owns this profile. `rider_id` is the profile UUID, not the user UUID.
+
+**Response `200`:** `{"offers": [...]}`. Each offer contains `offer_id`, `order_id`, `status` (`PENDING`), `offered_at`, `expires_at`, `restaurant_id`, and `pickup` (`{"lat": <number>, "lng": <number>}`). Lists only unexpired pending offers for paid `READY` orders, ordered by `expires_at` then offer ID. Returns `{"offers": []}` if none match or the rider profile is inactive/unavailable.
+
+**Errors:** `401` invalid/missing authentication, `403` wrong role/profile owner, `404` unknown rider profile, `422` invalid UUID.
+
+### POST `/api/riders/{rider_id}/offers/{offer_id}/accept`
+
+**Auth:** Bearer token for the rider who owns this profile. No request body is required.
+
+**Response `200`:** `{"status": "accepted", "assignment": {...}}`. Assignment fields are `id`, `order_id`, `rider_id`, `offer_id`, `status`, `assigned_at`, `picked_up_at`, and `completed_at`. First acceptance creates an `ACTIVE` assignment with null pickup/completion timestamps. Repeating acceptance of the same successfully accepted offer returns the existing assignment in its current state. Acceptance does not change the order's `READY` status.
+
+**Errors:** `401` invalid/missing authentication, `403` wrong role/profile owner, `404` unknown rider profile or offer not addressed to that rider, `409` offer no longer acceptable (including expiry, order not eligible, existing assignment, or rider unavailable/at capacity), `422` invalid UUID.
+
+M6 provides no public decline or reassignment endpoint. The assigned rider uses `POST /api/orders/{order_id}/status` for pickup and delivery.

@@ -113,10 +113,14 @@ def get_my_rider_profile(db: Session, *, actor: User) -> Rider:
 
 
 def update_rider_availability(db: Session, *, rider_id: UUID, actor: User, is_available: bool) -> Rider:
-    rider = get_rider_or_404(db, rider_id)
+    from app.modules.dispatch.service import lock_rider_account
+
+    rider, user = lock_rider_account(db, rider_id)
+    if rider is None:
+        raise NotFoundError("Rider not found")
     if actor.role != UserRole.RIDER or rider.user_id != actor.id:
         raise ForbiddenError("Not authorized to modify this rider")
-    if not rider.is_active or not rider.user.is_active:
+    if not rider.is_active or not user.is_active:
         raise ConflictError("Inactive rider cannot change availability")
     rider.is_available = bool(is_available)
     db.commit()
@@ -139,14 +143,24 @@ def admin_update_rider(
     is_available: bool | None = None,
     max_capacity: int | None = None,
 ) -> Rider:
-    rider = get_rider_or_404(db, rider_id)
-    if max_capacity is not None:
-        rider.max_capacity = _ensure_capacity(max_capacity)
+    from app.modules.dispatch.service import active_count, lock_rider_account
+
+    rider, user = lock_rider_account(db, rider_id)
+    if rider is None:
+        raise NotFoundError("Rider not found")
+    capacity = _ensure_capacity(max_capacity) if max_capacity is not None else None
+    occupied = active_count(db, rider.id) if capacity is not None or is_active is False else 0
+    if is_active is False and occupied:
+        raise ConflictError("Cannot deactivate a rider with an active assignment")
+    if capacity is not None:
+        if capacity < occupied:
+            raise ConflictError("Capacity cannot be less than active assignments")
+        rider.max_capacity = capacity
     if is_available is not None:
         rider.is_available = bool(is_available)
     if is_active is not None:
         rider.is_active = bool(is_active)
-        rider.user.is_active = bool(is_active)
+        user.is_active = bool(is_active)
     db.commit()
     db.refresh(rider)
     logger.info("Rider admin-updated rider_id=%s is_active=%s is_available=%s", rider.id, rider.is_active, rider.is_available)

@@ -214,8 +214,8 @@ def create_order(
 
 
 def get_order_for_actor(db: Session, *, order_id: UUID, actor: User) -> Order:
-    if actor.role == UserRole.RIDER:
-        raise NotFoundError("Order not found")
+    from app.modules.dispatch.models import OrderAssignment
+    from app.modules.riders.models import Rider
 
     order = db.scalar(
         select(Order)
@@ -227,6 +227,13 @@ def get_order_for_actor(db: Session, *, order_id: UUID, actor: User) -> Order:
 
     if actor.role == UserRole.ADMIN:
         return order
+    if actor.role == UserRole.RIDER:
+        assignment_id = db.scalar(select(OrderAssignment.id).join(Rider).where(
+            OrderAssignment.order_id == order_id, Rider.user_id == actor.id,
+            OrderAssignment.status.in_(("ACTIVE", "PICKED_UP", "COMPLETED")),
+        ).limit(1))
+        if assignment_id is not None:
+            return order
     if actor.role == UserRole.CUSTOMER and order.customer_id == actor.id:
         return order
     if actor.role == UserRole.RESTAURANT:
@@ -244,8 +251,7 @@ def transition_order(
     actor: User,
     reason: str | None = None,
 ) -> Order:
-    if actor.role == UserRole.RIDER:
-        raise ForbiddenError("Rider transitions require dispatch assignment")
+    from app.modules.dispatch import service as dispatch
 
     try:
         order = db.scalar(
@@ -253,10 +259,25 @@ def transition_order(
             .where(Order.id == order_id)
             .options(selectinload(Order.items), selectinload(Order.status_history))
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if order is None:
+            if actor.role == UserRole.RIDER:
+                raise ForbiddenError("Rider transitions require dispatch assignment")
             raise NotFoundError("Order not found")
 
+        assignment = None
+        assigned_rider_id = None
+        transition_actor_id = actor.id
+        if actor.role == UserRole.RIDER:
+            assignment = dispatch.current_assignment(db, order.id, lock=True)
+            if assignment is None:
+                raise ForbiddenError("Rider transitions require dispatch assignment")
+            rider, user = dispatch.lock_rider_account(db, assignment.rider_id)
+            if user is None or not user.is_active or user.role != UserRole.RIDER or user.id != actor.id or not rider.is_active:
+                raise ForbiddenError("Rider transitions require dispatch assignment")
+            assigned_rider_id = assignment.rider_id
+            transition_actor_id = rider.id
         if actor.role == UserRole.CUSTOMER and order.customer_id != actor.id:
             raise ForbiddenError("Not authorized to modify this order")
         restaurant = None
@@ -274,8 +295,8 @@ def transition_order(
             is_order_customer=is_order_customer,
             is_order_restaurant=is_order_restaurant,
             payment_status=order.payment_status,
-            assigned_rider_id=None,
-            actor_id=actor.id,
+            assigned_rider_id=assigned_rider_id,
+            actor_id=transition_actor_id,
             reason=reason,
         )
         if not ok:
@@ -284,10 +305,23 @@ def transition_order(
             raise ConflictError(detail)
 
         previous_status = order.status
+        now = datetime.now(timezone.utc)
         order.status = target_status
         timestamp_field = LIFECYCLE_TIMESTAMP_FIELDS.get(target_status)
         if timestamp_field is not None:
-            setattr(order, timestamp_field, datetime.now(timezone.utc))
+            setattr(order, timestamp_field, now)
+        if target_status == OrderStatus.READY:
+            dispatch.request_dispatch(db, order)
+        if target_status == OrderStatus.CANCELLED:
+            dispatch.cancel_dispatch(db, order.id)
+        if assignment and target_status == OrderStatus.PICKED_UP:
+            if assignment.status != "ACTIVE":
+                raise ConflictError("Assignment is not awaiting pickup")
+            assignment.status, assignment.picked_up_at = "PICKED_UP", now
+        if assignment and target_status == OrderStatus.DELIVERED:
+            if assignment.status != "PICKED_UP":
+                raise ConflictError("Assignment has not been picked up")
+            assignment.status, assignment.completed_at = "COMPLETED", now
         if target_status == OrderStatus.CANCELLED and reason is not None:
             order.cancellation_reason = reason.strip()
         if target_status == OrderStatus.CANCELLED and order.payment_status == PaymentStatus.SUCCEEDED:
