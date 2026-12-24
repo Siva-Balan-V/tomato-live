@@ -412,6 +412,12 @@ Tune `SUPPORT_{PAYMENT,ACCEPTANCE,PREPARATION,DISPATCH,PICKUP,DELIVERY}_DELAY_SE
 
 Limits: Topic recognition is English and rule-based, and the endpoint is read-only and single-turn. PostgreSQL and Redis reads are not a cross-store transaction. Clock skew across services can make timestamp evidence inconsistent and yield `UNKNOWN`. No live provider evaluation or production load testing has been performed.
 
+### 8.5 Evaluation and retention (M9)
+
+The evaluation router is hidden behind a default-off flag before body parsing. Enabled only in a disposable stack, it creates uniquely identified riders, restaurants with menu items, and customers atomically. Actor passwords are independently random and discarded; tokens are sent only in a non-cacheable response. The loopback-only evaluation Compose stack uses two API processes, four Celery workers in the pool, and a separate relay. Its normal workload disables paid AI.
+
+The relay prunes at most 500 old, published terminal-job or resolved-offer events per sweep after a seven-day safety window. Pending, claimed, active-workflow, and ambiguous events are retained. Evaluation uses public HTTP/SSE for the main workflow and a separate read-only SQL audit after load. See the [compliance matrix](evaluation-compliance.md).
+
 ## 9. Observability, Testing, and Verification
 
 ### Testing layers

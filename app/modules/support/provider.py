@@ -3,6 +3,8 @@ import json
 import math
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -19,6 +21,18 @@ _MAX_RESPONSE_BYTES = 32 * 1024
 _MAX_COMPLETION_TOKENS = 1024
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+@dataclass
+class CompletionTrace:
+    http_status: int | None = None
+    model: str | None = None
+    usage: dict[str, int] | None = None
+    tools_executed: list[str] = field(default_factory=list)
+
+
+# Opt-in process-local evaluation metadata; never exposed by the support API.
+evaluation_trace: ContextVar[list[CompletionTrace] | None] = ContextVar("evaluation_trace", default=None)
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict:
@@ -58,11 +72,17 @@ def _tool_result(execute: Callable[[str], dict], name: str) -> str:
     return _encode_json(result, _MAX_RESULT_BYTES).decode()
 
 
-async def _completion(client: httpx.AsyncClient, payload: dict) -> tuple[str, dict]:
+async def _completion(client: httpx.AsyncClient, payload: dict, trace: list[CompletionTrace] | None) -> tuple[str, dict]:
     body = _encode_json(payload, _MAX_REQUEST_BYTES)
+    attempt = None
+    if trace is not None:
+        attempt = CompletionTrace()
+        trace.append(attempt)
 
     response_body = bytearray()
     async with client.stream("POST", _URL, content=body) as response:
+        if attempt is not None:
+            attempt.http_status = response.status_code
         response.raise_for_status()
         if response.headers.get("content-encoding", "identity").lower() != "identity":
             raise ValueError("Unexpected content encoding")
@@ -72,6 +92,16 @@ async def _completion(client: httpx.AsyncClient, payload: dict) -> tuple[str, di
             response_body.extend(chunk)
 
     data = _load_json(response_body.decode())
+    if attempt is not None and isinstance(data, dict):
+        model = data.get("model")
+        if isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,150}", model) and not model.startswith("sk-"):
+            attempt.model = model
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            attempt.usage = {
+                name: usage[name] for name in ("prompt_tokens", "completion_tokens", "total_tokens")
+                if type(usage.get(name)) is int and usage[name] >= 0
+            } or None
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise ValueError("Expected a single completion choice")
@@ -187,6 +217,7 @@ async def choose_sections(
         ]
         executed: set[str] = set()
         ids: set[str] = set()
+        trace = evaluation_trace.get()
         async with asyncio.timeout_at(deadline), httpx.AsyncClient(
             headers={
                 "Authorization": f"Bearer {key}",
@@ -211,7 +242,7 @@ async def choose_sections(
                 }
                 if final_only:
                     payload["response_format"] = {"type": "json_object"}
-                finish, message = await _completion(client, payload)
+                finish, message = await _completion(client, payload, trace)
                 calls = message.get("tool_calls")
                 content = message.get("content")
                 if finish == "stop" and calls in (None, []) and executed and isinstance(content, str):
@@ -237,6 +268,8 @@ async def choose_sections(
                         return None
                     name = call["function"]["name"]
                     result = await asyncio.to_thread(_tool_result, execute, name)
+                    if trace is not None:
+                        trace[-1].tools_executed.append(name)
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                     executed.add(name)
                     ids.add(call["id"])

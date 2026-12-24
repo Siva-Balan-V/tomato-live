@@ -34,7 +34,7 @@ def create_order(
     idempotency_key: str = Header(
         ...,
         alias="Idempotency-Key",
-        min_length=8,
+        min_length=1,
         max_length=128,
         pattern=r"^[A-Za-z0-9._:-]+$",
     ),

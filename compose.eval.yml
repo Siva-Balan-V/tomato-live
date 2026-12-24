@@ -1,0 +1,52 @@
+# Isolated evaluation stack. Use a dedicated Compose project name.
+x-runtime: &runtime
+  image: tomato-live-eval:local
+  environment:
+    DATABASE_URL: postgresql+psycopg://tomato:tomato@postgres:5432/tomato_eval
+    REDIS_URL: redis://redis:6379/0
+    SECRET_KEY: ${EVAL_JWT_SECRET:?Set a disposable EVAL_JWT_SECRET}
+    PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?Set the evaluator webhook secret}
+    ENABLE_EVAL_ACTORS: 'true'
+    SUPPORT_AI_ENABLED: 'false'
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+services:
+  api:
+    <<: *runtime
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --no-access-log
+    ports:
+      - '127.0.0.1:${EVAL_PORT:-18090}:8000'
+  worker:
+    <<: *runtime
+    command: celery -A app.workers.celery_app:celery_app worker --loglevel=warning --concurrency=4 --queues=celery
+  outbox-relay:
+    <<: *runtime
+    command: python -m app.workers.outbox_relay
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: tomato
+      POSTGRES_DB: tomato_eval
+    volumes:
+      - eval_db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, tomato, -d, tomato_eval]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --appendfsync always
+    volumes:
+      - eval_redis:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+volumes:
+  eval_db:
+  eval_redis:

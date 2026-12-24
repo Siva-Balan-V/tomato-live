@@ -3,12 +3,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import String, cast, delete, exists, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
+from app.common.constants import OrderStatus
 from app.core.config import settings
 from app.database.session import SessionLocal
-from app.modules.dispatch.models import OutboxEvent
+from app.modules.dispatch.models import DISPATCH_TERMINAL, DispatchJob, OutboxEvent, RiderOffer
+from app.modules.orders.models import Order
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,8 @@ OUTBOX_TASK_NAMES = {
 }
 MAX_PUBLISH_BACKOFF_SECONDS = 60
 MAX_ATTEMPT_COUNT = 2**31 - 1  # PostgreSQL INTEGER
+OUTBOX_RETENTION_SAFETY_INTERVAL = timedelta(days=7)
+OUTBOX_RETENTION_BATCH_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -172,6 +176,65 @@ def publish_pending_outbox_events(*, limit: int | None = None) -> dict[str, int]
             outcome = publish_claimed_event(db, event)
             counts[outcome] += 1
     return counts
+
+
+def prune_published_outbox_events(db: Session, *, limit: int = OUTBOX_RETENTION_BATCH_SIZE) -> int:
+    """Stage one bounded delete; the caller owns the transaction."""
+    if not 1 <= limit <= OUTBOX_RETENTION_BATCH_SIZE:
+        raise ValueError("invalid outbox retention batch size")
+    cutoff = func.now() - OUTBOX_RETENTION_SAFETY_INTERVAL
+    terminal_dispatch = (
+        select(1).select_from(DispatchJob).join(Order, Order.id == DispatchJob.order_id)
+        .where(
+            DispatchJob.id == OutboxEvent.aggregate_id,
+            DispatchJob.status.in_(sorted(DISPATCH_TERMINAL)),
+            DispatchJob.completed_at <= cutoff,
+            or_(
+                (Order.status == OrderStatus.DELIVERED) & (Order.delivered_at <= cutoff),
+                (Order.status == OrderStatus.CANCELLED) & (Order.cancelled_at <= cutoff),
+            ),
+        ).exists()
+    )
+    resolved_offer = exists().where(
+        RiderOffer.id == OutboxEvent.aggregate_id,
+        RiderOffer.status.in_(("ACCEPTED", "EXPIRED", "REJECTED", "CANCELLED", "INVALIDATED")),
+        RiderOffer.resolved_at <= cutoff,
+    )
+    candidates = (
+        select(OutboxEvent.id)
+        .where(
+            OutboxEvent.status == "PUBLISHED",
+            OutboxEvent.published_at <= cutoff,
+            OutboxEvent.available_at <= cutoff,
+            OutboxEvent.claim_token.is_(None),
+            OutboxEvent.lease_expires_at.is_(None),
+            # The broker acts on the payload, not the aggregate ID. Keep ambiguous rows.
+            OutboxEvent.payload["args"] == func.jsonb_build_array(cast(OutboxEvent.aggregate_id, String)),
+            or_(
+                (OutboxEvent.aggregate_type == DispatchJob.__tablename__)
+                & OutboxEvent.event_type.in_(("DISPATCH_REQUESTED", "DISPATCH_RETRY_REQUESTED"))
+                & terminal_dispatch,
+                (OutboxEvent.aggregate_type == RiderOffer.__tablename__)
+                & (OutboxEvent.event_type == "OFFER_EXPIRATION_REQUESTED")
+                & resolved_offer,
+            ),
+        )
+        .order_by(OutboxEvent.published_at, OutboxEvent.id)
+        .limit(limit)
+        .with_for_update(of=OutboxEvent, skip_locked=True)
+        .cte("retention_candidates")
+    )
+    deleted = db.scalars(
+        delete(OutboxEvent).where(OutboxEvent.id == candidates.c.id).returning(OutboxEvent.id)
+    ).all()
+    return len(deleted)
+
+
+def run_outbox_retention() -> int:
+    with SessionLocal.begin() as db:
+        # Keep maintenance from monopolizing the polling loop on a large backlog.
+        db.execute(text("SET LOCAL statement_timeout = '2s'"))
+        return prune_published_outbox_events(db)
 
 
 def has_pending_outbox_event(

@@ -20,6 +20,7 @@
 | M6 | Complete | Dispatch & order assignment | Paid `READY` trigger, outbox relay and Celery search, expiring offers, rider acceptance, assigned-rider pickup/delivery |
 | M7 | Complete | Live customer tracking and ETA | Owner-only SSE snapshots, fresh rider location, ETA, tracking smoke script; production hardening deferred |
 | M8 | Implementation complete | AI order support and delay classification | Owner-only support, six factual tools, optional provider and local fallback; 340 Docker tests passed; live model verification pending |
+| M9 | Local evaluation verified; final acceptance blocked | Evaluator compatibility and performance | Isolated actor bootstrap, real HTTP workflow, load and recovery evidence, CI. Official evaluator and live provider pending. |
 
 ## 3. Completed Work
 

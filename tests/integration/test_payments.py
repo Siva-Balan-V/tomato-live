@@ -198,6 +198,9 @@ def test_invalid_webhooks_do_not_alter_state(client, db_session) -> None:
             422,
         ),
         ("oversized body", lambda: _send_signed(client, b"x" * (MAX_WEBHOOK_BODY_BYTES + 1)), 413),
+        ("oversized streamed body", lambda: client.post(
+            "/api/payments/webhook", content=iter([b"x" * MAX_WEBHOOK_BODY_BYTES, b"y"])
+        ), 413),
     ]
     for label, request_fn, expected in cases:
         response = request_fn()

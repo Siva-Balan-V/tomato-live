@@ -199,7 +199,7 @@ Customers see active+available items only. Owner/admin may see unavailable/inact
 Creates an order idempotently.
 
 **Auth:** Bearer token, role `customer`.  
-**Required header:** `Idempotency-Key: <8-128 chars, [A-Za-z0-9._:-]+>`
+**Required header:** `Idempotency-Key: <1-128 chars, [A-Za-z0-9._:-]+>`
 
 **Request**
 ```json
@@ -531,3 +531,25 @@ The `facts` keys match `tools_used`. Supported sections cover order status and l
 `source` is `llm_tool_calling` only when the provider selected validated sections via tools; factual text is rendered by the server in either mode. Unsupported questions return `200` with a scope reminder, `source: fallback`, and empty tools and facts. Provider failures fall back to local facts without failing the request.
 
 Errors: `401` for invalid authentication, `403` for an authenticated non-customer, identical `404` for another customer's order or a missing order, `422` for invalid input, and `503` if backend facts cannot be read or the request deadline is exhausted.
+
+## 14. Evaluation Actors (M9)
+
+### POST `/api/eval/actors`
+
+`404` by default. With `ENABLE_EVAL_ACTORS=true` on an isolated evaluation stack, no bearer or extra secret is required. Counts are bounded individually to 0–100, and `rider_capacity` is 1–20. `near` must be within Redis GEO coordinate bounds. Batches are atomic and unique.
+
+```json
+{"riders":10,"restaurants":2,"customers":5,"near":{"lat":11.0168,"lng":76.9558},"rider_capacity":2}
+```
+
+The response uses `Cache-Control: no-store`. Shape (one illustrative entry per array):
+
+```json
+{
+  "riders":[{"id":"uuid","token":"jwt","capacity":2}],
+  "restaurants":[{"id":"uuid","token":"jwt"}],
+  "customers":[{"id":"uuid","token":"jwt"}]
+}
+```
+
+IDs are the rider profile, restaurant profile, and customer user IDs respectively. Pass `token` as a bearer credential. Discover seeded items at `GET /api/restaurants/{id}/menu`. Restaurants are open and riders start available; use the rider token to send location pings before expecting dispatch offers. See the [isolated evaluator workflow](../README.md#isolated-evaluation-m9).

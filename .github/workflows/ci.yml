@@ -1,0 +1,88 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Docker build, migrations and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tomato
+          POSTGRES_PASSWORD: tomato
+          POSTGRES_DB: tomato_live
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U tomato -d tomato_live"
+          --health-interval 5s --health-timeout 3s --health-retries 15
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the application image
+        run: docker build --tag tomato-live-ci .
+
+      - name: Check dependencies, migrations and full test suite
+        env:
+          DATABASE_URL: postgresql+psycopg://tomato:tomato@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/tomato_live
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+          SECRET_KEY: test-secret-key-not-for-production
+          PAYMENT_WEBHOOK_SECRET: test-webhook-secret-not-for-production
+          SUPPORT_AI_ENABLED: "false"
+        run: |
+          docker run --rm -i --network host \
+            -e DATABASE_URL -e REDIS_URL -e SECRET_KEY -e PAYMENT_WEBHOOK_SECRET \
+            -e SUPPORT_AI_ENABLED tomato-live-ci bash -euo pipefail <<'CI'
+          python --version
+          python -m pip check
+          python -m compileall -q app scripts tests
+
+          # Verify real connections using the same URLs as the app and test fixtures.
+          python - <<'PY'
+          import os
+
+          import psycopg
+          from redis import Redis
+
+          dsn = os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+          with psycopg.connect(dsn, connect_timeout=5) as db:
+              if db.info.server_version // 10000 != 16:
+                  raise SystemExit(f"Expected PostgreSQL 16, got {db.info.server_version}")
+
+          with Redis.from_url(os.environ["REDIS_URL"], socket_connect_timeout=5, socket_timeout=5) as redis:
+              version = redis.info("server")["redis_version"]
+              if not redis.ping() or version.split(".")[0] != "7":
+                  raise SystemExit(f"Expected a responding Redis 7, got {version}")
+          PY
+
+          python -m alembic upgrade head
+          python -m alembic current --check-heads
+          python -m alembic check
+
+          # Local fixtures may skip without services. CI requires zero skips.
+          python -m pytest -q -rs --junitxml=/tmp/pytest-results.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse("/tmp/pytest-results.xml")
+          skipped = sum(int(suite.attrib["skipped"]) for suite in report.iter("testsuite"))
+          if skipped:
+              raise SystemExit(f"CI requires zero skipped tests; pytest reported {skipped}.")
+          PY
+          CI

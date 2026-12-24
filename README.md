@@ -12,6 +12,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M6 (complete):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
 - **M7 (complete):** Customer-only SSE order tracking, fresh assigned-rider location, and estimated delivery time. No new database migration. Full Docker image regression: 233 passed, no skips.
 - **M8 (implementation complete):** Owner-only order support, evidence-based delay classification, deterministic fallback, and optional OpenAI tool calling. Docker regression: 340 passed; live-provider verification pending. No new database migration.
+- **M9 (local verification complete):** Gated evaluator actors, black-box suite, 200-order simulation, recovery drills and CI. Official evaluator and live-provider acceptance are pending.
 
 ## Architecture
 
@@ -341,7 +342,7 @@ Validation includes active/open restaurant, item existence, same-restaurant owne
 
 ### Idempotency-Key behavior
 
-- Required header for `POST /api/orders`: `Idempotency-Key`, 8–128 chars matching `^[A-Za-z0-9._:-]+$`.
+- Required header for `POST /api/orders`: `Idempotency-Key`, 1–128 chars matching `^[A-Za-z0-9._:-]+$`.
 - Scope: `(customer_id, key, operation="create_order")` backed by `order_idempotency_keys` with a unique constraint.
 - Fingerprint: SHA-256 of canonical JSON containing version, operation, customer id, restaurant id, sorted normalized `(menu_item_id, quantity)` pairs, trimmed address, quantized coordinates, and currency. Object key order, item order, duplicate-item grouping, address whitespace, and coordinate formatting are normalized. No volatile timestamps are hashed.
 - Replay: same customer + key + equivalent request returns the original `201` response snapshot (even if menu prices later change) without creating extra rows.
@@ -604,6 +605,32 @@ pytest -q tests/unit/test_support_delay.py tests/unit/test_support_provider.py t
 ```
 
 These evaluations stub provider HTTP traffic and use real PostgreSQL and Redis for the support endpoint. See [delay rules and limits](docs/architecture.md#84-customer-support-m8).
+
+## Isolated evaluation (M9)
+
+Use `compose.eval.yml` with a dedicated project name. It enables `ENABLE_EVAL_ACTORS=true`, binds the API to loopback on port 18090, and disables the paid provider. Supply a disposable `EVAL_JWT_SECRET` and the explicitly authorized `PAYMENT_WEBHOOK_SECRET` in the environment; do not put either in fixtures or command arguments. The normal app defaults to `ENABLE_EVAL_ACTORS=false`. Never expose the enabled unauthenticated provisioning route on a public stack.
+
+```bash
+docker compose -p tomato-m9 -f compose.eval.yml up -d --wait postgres redis
+docker compose -p tomato-m9 -f compose.eval.yml build api
+docker compose -p tomato-m9 -f compose.eval.yml run --rm --no-deps api alembic upgrade head
+docker compose -p tomato-m9 -f compose.eval.yml up -d --wait
+python scripts/eval_workflow.py --api-url http://127.0.0.1:18090
+```
+
+Example provisioning request: `POST /api/eval/actors` with `{"riders":10,"restaurants":2,"customers":5,"near":{"lat":11.0168,"lng":76.9558},"rider_capacity":2}`. Returned tokens can be used directly as bearer tokens; restaurants have discoverable menus. Riders are available but need fresh pings to join dispatch. See the [exact contract](docs/api-contracts.md#14-evaluation-actors-m9).
+
+```bash
+python scripts/simulate_challenge.py init --api-url http://127.0.0.1:18090 --actors-file /tmp/eval-actors.json
+python scripts/simulate_challenge.py run --api-url http://127.0.0.1:18090 --actors-file /tmp/eval-actors.json \
+  --output-json /tmp/eval-run.json --orders 200 --riders 100 --concurrency 32 --sse-streams 24 \
+  --seed 42 --ignore-riders 5 --offline-riders 5 --support-fallback 10
+docker compose -p tomato-m9 -f compose.eval.yml exec -T api python scripts/audit_evaluation.py /dev/stdin < /tmp/eval-run.json
+```
+
+Keep the `0600` actor manifest private and delete it after the run. The separate audit report has no tokens. Run the full regression with `docker compose -p tomato-m9 -f compose.eval.yml run --rm --no-deps api pytest -q -rs` on the disposable stack. Use `python -m scripts.eval_live_ai --help` for the six-case live acceptance harness; `--check-fixtures` makes no provider calls. The paid mode requires a separately authorized application credential and explicit acknowledgment.
+
+See the [compliance matrix](docs/evaluation-compliance.md) and [checkpoint](docs/development-checkpoint.md) for measured results, fixes, and remaining acceptance gates.
 
 ## Health and readiness
 

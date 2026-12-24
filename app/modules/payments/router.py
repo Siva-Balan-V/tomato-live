@@ -74,9 +74,12 @@ async def payment_webhook(
         if declared_length < 0 or declared_length > MAX_WEBHOOK_BODY_BYTES:
             raise PayloadTooLargeError("Webhook request body too large")
 
-    raw_body = await request.body()
-    if len(raw_body) > MAX_WEBHOOK_BODY_BYTES:
-        raise PayloadTooLargeError("Webhook request body too large")
+    buffer = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > MAX_WEBHOOK_BODY_BYTES - len(buffer):
+            raise PayloadTooLargeError("Webhook request body too large")
+        buffer.extend(chunk)
+    raw_body = bytes(buffer)
 
     signature_header = request.headers.get(WEBHOOK_SIGNATURE_HEADER)
     return await run_in_threadpool(

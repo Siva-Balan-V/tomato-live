@@ -8,6 +8,7 @@ from app.core.exceptions import AppError
 from app.core.readiness import check_postgresql, check_redis
 from app.core.redis import close_redis_client
 from app.modules import auth, dispatch, orders, payments, riders, restaurants, support, tracking, users
+from app.modules.eval_actors.router import router as eval_actors_router
 from app.modules.tracking.hub import TrackingHub
 
 
@@ -31,6 +32,7 @@ for module in (auth, users, orders, payments, riders, dispatch, tracking, suppor
 app.include_router(restaurants.router)
 app.include_router(restaurants.admin_router)
 app.include_router(riders.admin_router)
+app.include_router(eval_actors_router)
 
 
 @app.exception_handler(AppError)

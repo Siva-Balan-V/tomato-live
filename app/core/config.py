@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     redis_url: str = Field(min_length=1)
     secret_key: str = Field(min_length=1)
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    enable_eval_actors: bool = False
     payment_webhook_secret: str | None = None
     payment_webhook_tolerance_seconds: int = Field(default=300, ge=1, le=3600)
     rider_location_ttl_seconds: int = Field(default=60, ge=1, le=3600)

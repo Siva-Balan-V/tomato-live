@@ -102,7 +102,9 @@ def test_missing_or_invalid_idempotency_key_rejected(client, db_session) -> None
     payload = _order_payload(restaurant, [_item(item)])
 
     assert client.post("/api/orders", json=payload, headers=headers).status_code == 422
-    assert _create(client, headers, payload, key="short").status_code == 422
+    short = _create(client, headers, payload, key="a")
+    assert short.status_code == 201
+    assert _create(client, headers, payload, key="a").json() == short.json()
     assert _create(client, headers, payload, key="invalid key with spaces").status_code == 422
 
 

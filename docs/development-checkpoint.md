@@ -1,6 +1,30 @@
 # Development checkpoint
 
-Current milestone: M8 AI order support and delay classification. Implementation complete and verified with HTTP provider mocks. M7 is committed at `548167d`. Alembic remains at `a7f3d91c0b42` (single head, no drift); M8 adds no migration.
+Current milestone: M9 local evaluator compatibility, load and recovery verification. M8 is committed at `eeb69ba`; the committed baseline was 340 tests (the earlier M8 run was 337). M9 adds no migration. Official evaluator and paid live-model acceptance remain blocked pending the required access and authorization.
+
+## M9 verification
+
+- Contracts: gated, default-off `POST /api/eval/actors` provisions usable actor IDs, JWTs and menus. The public HTTP harness passed on isolated Compose with real workers and relay, including real offer expiry, next-rider selection, concurrent capacity, tracker reconnect, and grounded fallback. `/docs` returned 200. Payment was signed with an injected disposable secret, not the challenge's actual secret.
+- Regression: initial M9 run 355 passed; final review run **357 passed, 0 failed, 0 skipped**, 1 reported warning in 182.30 seconds, in a Docker image without a source mount. CI workflow commands and skip gates were checked locally; hosted CI did not run. Source and database migration head are `a7f3d91c0b42`, with no drift.
+- Load: two local runs each delivered 200/200 orders for 100 riders, 20 customers, two restaurants, capacity two, five-second pings, 32 client slots and 24 concurrent tracking streams. The timed run (`e3ccd6d78cec4503b43e3751bcc01d63`) took 161.541 seconds including run preflight (about 1.24 assignments/s over elapsed time). Both scoped SQL audits reported zero violations. The timed run observed 228 expired offers and 228 retry events, 3,226 successful pings and 10 successful fallback support checks. Two selected offers were intentionally ignored; all five paused riders resumed. The first run also observed six handled `409` acceptance races. No unexpected request errors were recorded; polls cancelled at workload shutdown are not counted as successful HTTP responses.
+
+| Timed run latency (ms) | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| Create order | 264.61 | 667.38 | 775.70 |
+| Signed payment webhook | 149.46 | 297.49 | 335.68 |
+| READY to first offer observed | 5721.14 | 7725.55 | 8123.51 |
+| Accept offer | 58.06 | 203.36 | 252.51 |
+| Rider location ingestion | 126.65 | 416.30 | 585.40 |
+| Location request start to SSE | 285.86 | 714.33 | 930.29 |
+| Pickup request start to SSE | 109.96 | 393.64 | 409.47 |
+| Delivery request start to SSE | 44.28 | 107.87 | 109.72 |
+
+- Benchmark context: local Linux Docker host reported 8 CPUs and approximately 6.5 GiB RAM; Python 3.12.16, two API processes and a Celery concurrency of four. Location SSE latency matches 60 observed frames to simulator pings and includes client queueing; unobserved/coalesced updates have no latency sample. All 24 streams saw location changes, terminal state and EOF; client active count returned to zero. DB query pressure was not independently profiled; existing query-budget tests and short snapshot sessions remain in place. Batch provisioning avoids the old per-actor admin/login fanout; no initialization failures were observed, but the M5 concurrency timeout was not reproduced under identical conditions. P95 first offer remained 7–8 seconds under this workload; polling is included, and no numeric official cutoff or 50,000 orders/day claim is established.
+- Recovery: isolated SIGKILL relay claim replay observed in 60.030 s; worker reconciliation in 32.916 s (not broker redelivery); Redis interruption recovered in 3.437 s, PostgreSQL in 4.978 s. These are individual drills, not a guarantee under combined faults. The relay also has bounded retention for old published terminal/resolved events, with pending and claimed work excluded.
+- Final artifact review: SQL READY-to-first-persisted-offer P50/P95/P99 was 2.324/3.653/3.696 s on the first run and 2.279/3.986/4.018 s on the timed run (200 orders each; discrete percentiles). These subtract stored `ready_at` from the first stored offer time and include possible app/DB clock skew. Client observation begins at client request start and additionally includes queueing, HTTP and polling; do not subtract aggregate percentiles to infer polling latency.
+- Expiration attribution on the timed run, joining by offer ID: 130 expired offers had an `offline_deferred` action, 2 were `ignored`, and 96 were observed but not attempted. The latter are consistent with client-side capacity gating and scheduling; the report did not record the exact skip reason. No expiry in that run was attributed to a recorded acceptance conflict. Retry requests were counted independently in the database; both counts were 228. Final review rejects non-`DELIVERED` terminal frames in the simulator and requires outbox records for fresh dispatches/offers in the audit. Both saved runs passed the stricter audit.
+- Security: checkout accepts one-character keys and rejects oversize streamed webhook bodies before full buffering. See [dependency risk review](evaluation-compliance.md#dependency-risk-review). The retention policy deliberately keeps active-workflow events; a permanently waiting READY order can accumulate published retry history. Monitor backlog and review safe superseded-event retention before public deployment. Rate limiting, surge scoring and route-aware batching are deferred.
+- Exact next action: obtain the original brief, official evaluator and webhook configuration; separately authorize the application key and live provider test. Official execution, live tool calling, public HTTPS deployment and hosted GitHub Actions CI remain pending. Do not claim final acceptance or production readiness. Do not start M10 automatically.
 
 ## M8 verification
 
