@@ -5,7 +5,7 @@ from uuid import UUID
 import anyio
 from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials
-from jose import JWTError
+from jwt.exceptions import InvalidTokenError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
@@ -77,7 +77,7 @@ async def track_order(
         expires_at = claims["exp"]
         if type(expires_at) is not int or expires_at <= time():
             raise ValueError
-    except (JWTError, KeyError, TypeError, ValueError, OverflowError):
+    except (InvalidTokenError, KeyError, TypeError, ValueError, OverflowError):
         raise UnauthorizedError("Invalid or expired token") from None
 
     hub = request.app.state.tracking_hub

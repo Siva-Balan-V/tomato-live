@@ -105,20 +105,20 @@ def test_get_current_user_rejects_inactive_user() -> None:
     assert response.status_code == 401
 
 
-def test_require_roles_denies_unauthorized_role() -> None:
+def test_require_roles_denies_customer_even_with_admin_claim() -> None:
     app, SessionLocal = _make_test_app()
     user = _create_user(SessionLocal, role=UserRole.CUSTOMER)
     client = TestClient(app)
-    token = create_access_token(subject=str(user.id), role=user.role)
+    token = create_access_token(subject=str(user.id), role=UserRole.ADMIN)
     response = client.get("/admin", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 403
 
 
-def test_require_roles_allows_authorized_role() -> None:
+def test_require_roles_allows_current_admin_even_with_old_customer_claim() -> None:
     app, SessionLocal = _make_test_app()
     user = _create_user(SessionLocal, role=UserRole.ADMIN)
     client = TestClient(app)
-    token = create_access_token(subject=str(user.id), role=user.role)
+    token = create_access_token(subject=str(user.id), role=UserRole.CUSTOMER)
     response = client.get("/admin", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
 

@@ -1,0 +1,186 @@
+name: tomato-live-prod
+
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-runtime: &runtime
+  image: ${APP_IMAGE:-tomato-live-prod:local}
+  pull_policy: never
+  init: true
+  user: "10001:10001"
+  restart: unless-stopped
+  stop_grace_period: 45s
+  logging: *logs
+  networks: [backend]
+
+x-runtime-env: &runtime-env
+  DATABASE_URL: postgresql+psycopg://tomato:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (hex)}@postgres:5432/tomato_live
+  REDIS_URL: redis://redis:6379/0
+  SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
+  DEBUG: "false"
+  ENABLE_EVAL_ACTORS: "false"
+  REDIS_SOCKET_TIMEOUT_SECONDS: ${REDIS_SOCKET_TIMEOUT_SECONDS:-2}
+  DISPATCH_RETRY_DELAY_SECONDS: ${DISPATCH_RETRY_DELAY_SECONDS:-2}
+  DISPATCH_SEARCH_RADIUS_KM: ${DISPATCH_SEARCH_RADIUS_KM:-5}
+  RIDER_LOCATION_TTL_SECONDS: ${RIDER_LOCATION_TTL_SECONDS:-60}
+
+x-runtime-dependencies: &runtime-dependencies
+  migrate: {condition: service_completed_successfully}
+  postgres: {condition: service_healthy}
+  redis: {condition: service_healthy}
+
+services:
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    stop_grace_period: 35s
+    logging: *logs
+    cpus: ${CADDY_CPUS:-1.0}
+    mem_limit: ${CADDY_MEMORY:-256m}
+    environment:
+      CADDY_SITE: ${CADDY_SITE:?Set CADDY_SITE to a hostname}
+      CADDY_HTTP_PORT: ${CADDY_HTTP_PORT:-80}
+      CADDY_HTTPS_PORT: ${CADDY_HTTPS_PORT:-443}
+    ports:
+      - "${CADDY_BIND_IP:-0.0.0.0}:${CADDY_HTTP_PORT:-80}:${CADDY_HTTP_PORT:-80}"
+      - "${CADDY_BIND_IP:-0.0.0.0}:${CADDY_HTTPS_PORT:-443}:${CADDY_HTTPS_PORT:-443}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:2019/config/']
+      interval: 20s
+      timeout: 3s
+      retries: 3
+
+  api:
+    <<: *runtime
+    networks: [edge, backend]
+    # Only Caddy is published; all peers on the Compose networks must be trusted.
+    command: [uvicorn, 'app.main:app', --host, 0.0.0.0, --port, '8000', --workers, '${API_WORKERS:-2}', --forwarded-allow-ips=*, --timeout-graceful-shutdown, '25']
+    environment:
+      <<: *runtime-env
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:?Set PAYMENT_WEBHOOK_SECRET}
+      PAYMENT_WEBHOOK_TOLERANCE_SECONDS: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:-300}
+      SUPPORT_AI_ENABLED: ${SUPPORT_AI_ENABLED:-false}
+      SUPPORT_AI_API_KEY: ${SUPPORT_AI_API_KEY:-}
+      SUPPORT_AI_MODEL: ${SUPPORT_AI_MODEL:-gpt-4o-mini}
+      SUPPORT_AI_PROVIDER: ${SUPPORT_AI_PROVIDER:-openai}
+      SUPPORT_AI_TIMEOUT_SECONDS: ${SUPPORT_AI_TIMEOUT_SECONDS:-5}
+      TRACKING_SPEED_KMH: ${TRACKING_SPEED_KMH:-25}
+      TRACKING_ROAD_FACTOR: ${TRACKING_ROAD_FACTOR:-1.25}
+      TRACKING_REFRESH_SECONDS: ${TRACKING_REFRESH_SECONDS:-5}
+      TRACKING_HEARTBEAT_SECONDS: ${TRACKING_HEARTBEAT_SECONDS:-15}
+    depends_on: *runtime-dependencies
+    cpus: ${API_CPUS:-2.0}
+    mem_limit: ${API_MEMORY:-512m}
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/ready', timeout=3).close()"]
+      start_period: 20s
+      interval: 15s
+      timeout: 5s
+      retries: 4
+
+  worker:
+    <<: *runtime
+    command: [celery, -A, 'app.workers.celery_app:celery_app', worker, --loglevel=info, --queues=celery, '--concurrency=${WORKER_CONCURRENCY:-2}']
+    environment: *runtime-env
+    depends_on: *runtime-dependencies
+    stop_grace_period: 90s
+    cpus: ${WORKER_CPUS:-1.0}
+    mem_limit: ${WORKER_MEMORY:-512m}
+    healthcheck:
+      test: [CMD-SHELL, 'celery -A app.workers.celery_app:celery_app inspect --timeout=5 --destination="celery@$$HOSTNAME" ping']
+      start_period: 20s
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  outbox-relay:
+    <<: *runtime
+    command: [python, -m, app.workers.outbox_relay]
+    environment:
+      <<: *runtime-env
+      OUTBOX_CLAIM_LEASE_SECONDS: ${OUTBOX_CLAIM_LEASE_SECONDS:-60}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-50}
+      OUTBOX_POLL_INTERVAL_SECONDS: ${OUTBOX_POLL_INTERVAL_SECONDS:-1}
+    depends_on: *runtime-dependencies
+    stop_grace_period: 90s
+    cpus: ${RELAY_CPUS:-0.5}
+    mem_limit: ${RELAY_MEMORY:-256m}
+    healthcheck:
+      # A dependency probe, not a guarantee that the relay is draining its backlog.
+      test: [CMD, python, -c, 'from app.core.readiness import check_postgresql, check_redis; raise SystemExit(not (check_postgresql() and check_redis()))']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  migrate:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: [alembic, upgrade, head]
+    environment: *runtime-env
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+    cpus: ${MIGRATE_CPUS:-1.0}
+    mem_limit: ${MIGRATE_MEMORY:-512m}
+
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    restart: unless-stopped
+    stop_grace_period: 90s
+    logging: *logs
+    cpus: ${POSTGRES_CPUS:-1.5}
+    mem_limit: ${POSTGRES_MEMORY:-768m}
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_DB: tomato_live
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (hex)}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      # Check TCP so the entrypoint's temporary initialization server doesn't pass.
+      test: [CMD, pg_isready, -h, '127.0.0.1', -U, tomato, -d, tomato_live]
+      start_period: 15s
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: [redis-server, --appendonly, 'yes', --appendfsync, always, --maxmemory, '${REDIS_MAXMEMORY:-128mb}', --maxmemory-policy, noeviction]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    logging: *logs
+    cpus: ${REDIS_CPUS:-1.0}
+    mem_limit: ${REDIS_MEMORY:-384m}
+    volumes:
+      - redis_data:/data
+    networks: [backend]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  edge:
+  backend:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redis_data:

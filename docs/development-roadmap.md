@@ -21,6 +21,7 @@
 | M7 | Complete | Live customer tracking and ETA | Owner-only SSE snapshots, fresh rider location, ETA, tracking smoke script; production hardening deferred |
 | M8 | Implementation complete | AI order support and delay classification | Owner-only support, six factual tools, optional provider and local fallback; 340 Docker tests passed; live model verification pending |
 | M9 | Local evaluation verified; final acceptance blocked | Evaluator compatibility and performance | Isolated actor bootstrap, real HTTP workflow, load and recovery evidence, CI. Official evaluator and live provider pending. |
+| M10 | Locally verified; external gates pending | Deployment and submission | Single-VPS HTTPS stack, release runbook, submission draft and JWT dependency remediation. No public rollout or release commit. |
 
 ## 3. Completed Work
 

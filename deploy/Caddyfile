@@ -1,0 +1,12 @@
+{
+	http_port {$CADDY_HTTP_PORT:80}
+	skip_install_trust
+	grace_period 25s
+}
+
+# A public hostname uses automatic HTTPS; localhost uses Caddy's internal CA.
+https://{$CADDY_SITE}:{$CADDY_HTTPS_PORT:443} {
+	# Caddy flushes text/event-stream immediately by default. Leave encoding
+	# and response buffering off so tracking streams stay live.
+	reverse_proxy api:8000
+}

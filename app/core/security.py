@@ -2,7 +2,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import InvalidTokenError
 from passlib.context import CryptContext
 
 from app.common.constants import UserRole
@@ -39,15 +40,32 @@ def create_access_token(
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+    payload = jwt.decode(
+        token,
+        settings.secret_key,
+        algorithms=[ALGORITHM],
+        options={"require": ["exp"], "verify_iat": False},
+        leeway=0,
+    )
+    if type(payload["exp"]) is not int:
+        raise InvalidTokenError("Invalid expiration claim")
+    # Preserve the legacy iat format check without treating iat as not-before.
+    if "iat" in payload:
+        try:
+            int(payload["iat"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise InvalidTokenError("Invalid issued-at claim") from exc
+    # This access-token path has neither an audience nor a companion token.
+    if "aud" in payload or "at_hash" in payload:
+        raise InvalidTokenError("Unexpected audience or access token hash claim")
     subject = payload.get("sub")
     role = payload.get("role")
     if not isinstance(subject, str) or not subject:
-        raise JWTError("Missing subject claim")
+        raise InvalidTokenError("Missing subject claim")
     try:
         UUID(subject)
     except ValueError as exc:
-        raise JWTError("Invalid subject claim") from exc
-    if role not in {r.value for r in UserRole}:
-        raise JWTError("Invalid role claim")
+        raise InvalidTokenError("Invalid subject claim") from exc
+    if not isinstance(role, str) or role not in {r.value for r in UserRole}:
+        raise InvalidTokenError("Invalid role claim")
     return payload

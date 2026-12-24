@@ -1,0 +1,6 @@
+# Use only with a separate Compose project, environment file, hostname and empty volumes.
+services:
+  api:
+    environment:
+      ENABLE_EVAL_ACTORS: "true"
+      EVAL_DEPLOYMENT_ACK: ${EVAL_DEPLOYMENT_ACK:?Explicitly acknowledge public synthetic actor provisioning}

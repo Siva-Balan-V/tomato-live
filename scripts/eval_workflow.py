@@ -382,10 +382,13 @@ async def workflow(client, args, payment_secret):
 
 
 def main():
+    import ssl
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-url", required=True, help="URL of the disposable API (no default)")
     parser.add_argument("--dispatch-timeout", type=float, default=20, help="Seconds allowed for dispatch after eligibility")
     parser.add_argument("--event-timeout", type=float, default=15, help="Seconds allowed for each SSE milestone")
+    parser.add_argument("--ca-file", help="Trust this CA for isolated HTTPS smoke tests; verification stays enabled")
     args = parser.parse_args()
     if not all(math.isfinite(n) and n > 0 for n in (args.dispatch_timeout, args.event_timeout)):
         parser.error("timeouts must be positive and finite")
@@ -394,7 +397,8 @@ def main():
         parser.error("set the disposable app's PAYMENT_WEBHOOK_SECRET in the environment")
 
     async def run():
-        async with httpx.AsyncClient(base_url=args.api_url, timeout=10, trust_env=False) as client:
+        verify = ssl.create_default_context(cafile=args.ca_file) if args.ca_file else True
+        async with httpx.AsyncClient(base_url=args.api_url, timeout=10, trust_env=False, verify=verify) as client:
             await workflow(client, args, payment_secret)
 
     try:
@@ -406,7 +410,7 @@ def main():
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
     except (httpx.HTTPError, httpx.InvalidURL, DecimalException, KeyError, TypeError, ValueError,
-            IndexError, AttributeError, ExceptionGroup) as exc:
+             IndexError, AttributeError, OSError, ExceptionGroup) as exc:
         # Exception text, HTTP bodies and request headers may contain credentials.
         print(f"FAIL: unexpected HTTP, concurrent operation, or response schema error ({type(exc).__name__})",
               file=sys.stderr)

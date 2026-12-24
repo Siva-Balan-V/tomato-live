@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError
+from jwt.exceptions import InvalidTokenError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,7 +25,7 @@ def get_current_user(
     token = credentials.credentials
     try:
         payload = decode_access_token(token)
-    except (JWTError, ValueError):
+    except (InvalidTokenError, ValueError):
         raise UnauthorizedError("Invalid or expired token") from None
 
     try:

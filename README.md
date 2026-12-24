@@ -2,6 +2,12 @@
 
 Food delivery backend foundation (modular monolith) for orders, payments, riders, dispatch, tracking, and support.
 
+## M10 submission
+
+- [Submission checklist and evidence](docs/submission.md): public repository metadata, verified local baseline, and pending acceptance gates.
+- [Runtime diagram](docs/architecture.md#2-runtime-components), [technical walkthrough](docs/submission.md#technical-walkthrough), and [local benchmark results](docs/development-checkpoint.md#m9-verification).
+- [Single-VPS deployment guide](docs/deployment.md): local TLS smoke passed; no public deployment URL has been verified.
+
 ## Current status
 
 - **M1 (complete):** FastAPI scaffold, PostgreSQL/Redis config, Alembic bootstrap, `/health` and `/ready`, Docker Compose, baseline tests.
@@ -33,7 +39,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - Redis 7
 - Celery
 - Pydantic Settings
-- JWT (`python-jose`) + Passlib/bcrypt
+- JWT (`PyJWT`, HS256) + Passlib/bcrypt
 - Pytest
 
 ## Prerequisites
@@ -608,7 +614,7 @@ These evaluations stub provider HTTP traffic and use real PostgreSQL and Redis f
 
 ## Isolated evaluation (M9)
 
-Use `compose.eval.yml` with a dedicated project name. It enables `ENABLE_EVAL_ACTORS=true`, binds the API to loopback on port 18090, and disables the paid provider. Supply a disposable `EVAL_JWT_SECRET` and the explicitly authorized `PAYMENT_WEBHOOK_SECRET` in the environment; do not put either in fixtures or command arguments. The normal app defaults to `ENABLE_EVAL_ACTORS=false`. Never expose the enabled unauthenticated provisioning route on a public stack.
+Use `compose.eval.yml` with a dedicated project name. It enables `ENABLE_EVAL_ACTORS=true`, binds the API to loopback on port 18090, and disables the paid provider. Supply a disposable `EVAL_JWT_SECRET` and the explicitly authorized `PAYMENT_WEBHOOK_SECRET` in the environment; do not put either in fixtures or command arguments. Ordinary production keeps `ENABLE_EVAL_ACTORS=false`. Use the [deployment runbook](docs/deployment.md#host-and-configuration) for a separately authorized public evaluator; never expose the route on a stack with production data.
 
 ```bash
 docker compose -p tomato-m9 -f compose.eval.yml up -d --wait postgres redis
@@ -645,9 +651,45 @@ pytest -q
 
 Auth, restaurant/menu, order creation/idempotency, retrieval, state-machine, migration, concurrency, and query-budget integration tests use a real PostgreSQL test database (`tomato_live_test`) created from the configured local DB connection and migrated with Alembic. Unit tests do not require PostgreSQL/Redis services.
 
-## Useful endpoints
+## Endpoint reference
 
-- API docs: `http://localhost:8000/docs`
-- OpenAPI: `http://localhost:8000/openapi.json`
-- Health: `http://localhost:8000/health`
-- Readiness: `http://localhost:8000/ready`
+All 27 operations from the local [OpenAPI schema](http://localhost:8000/openapi.json) are listed below. Role and ownership rules come from the route handlers and services; role names imply an active-user Bearer JWT. The table shows normal success codes and selected runtime behavior, not every error. See [API contracts](docs/api-contracts.md) for payloads and examples.
+
+| Method | Path | Access | Success / purpose |
+| --- | --- | --- | --- |
+| GET | `/health` | None | `200` process liveness |
+| GET | `/ready` | None | `200` PostgreSQL and Redis ready; `503` otherwise |
+| POST | `/api/auth/register` | None | `201` register a customer |
+| POST | `/api/auth/login` | None | `200` exchange credentials for a JWT |
+| GET | `/api/auth/me` | Any active user | `200` current user |
+| POST | `/api/admin/restaurants` | Admin | `201` provision restaurant and owner account |
+| POST | `/api/admin/riders` | Admin | `201` provision rider profile and account |
+| PATCH | `/api/admin/riders/{rider_id}` | Admin | `200` update rider activation, availability, or capacity |
+| GET | `/api/restaurants` | Any active user | `200` paginated catalog; admin can request inactive restaurants |
+| GET | `/api/restaurants/{restaurant_id}` | Any active user | `200` restaurant detail; inactive restaurants visible only to owner/admin |
+| PATCH | `/api/restaurants/{restaurant_id}` | Restaurant owner or admin | `200` update restaurant; activation is admin-only |
+| GET | `/api/restaurants/{restaurant_id}/menu` | Any active user with restaurant visibility | `200` paginated menu; inactive items excluded |
+| POST | `/api/restaurants/{restaurant_id}/menu` | Restaurant owner or admin | `201` create menu item |
+| PATCH | `/api/restaurants/{restaurant_id}/menu/{item_id}` | Restaurant owner or admin | `200` update or deactivate menu item |
+| POST | `/api/orders` | Customer + `Idempotency-Key` | `201` place order or replay the original result |
+| GET | `/api/orders/{order_id}` | Owning customer, owning restaurant, admin, or rider with own active/picked-up/completed assignment | `200` order detail and history; an offer alone grants no access |
+| POST | `/api/orders/{order_id}/status` | Authorized actor for the transition | `200` apply an allowed [state transition](#order-status-api-and-state-machine) |
+| GET | `/api/orders/{order_id}/track` | Owning customer | `200` SSE snapshots; terminal state closes the stream |
+| POST | `/api/payments/webhook` | Timestamped HMAC `X-Signature`; no JWT | `200` process or deduplicate signed mock payment confirmation |
+| GET | `/api/riders/me` | Rider | `200` own rider profile |
+| GET | `/api/riders/{rider_id}` | Owning rider or admin | `200` rider profile |
+| PATCH | `/api/riders/{rider_id}/availability` | Owning rider | `200` toggle eligibility for new work |
+| POST | `/api/riders/{rider_id}/location` | Owning rider | `200` update last-known location in Redis |
+| GET | `/api/riders/{rider_id}/offers` | Owning rider | `200` list pending, unexpired offers |
+| POST | `/api/riders/{rider_id}/offers/{offer_id}/accept` | Owning rider | `200` accept eligible offer or replay its assignment |
+| POST | `/api/support/ask` | Owning customer | `200` grounded order answer, with deterministic fallback |
+| POST | `/api/eval/actors` | No auth when explicitly enabled on an isolated evaluator | `200` provision synthetic actors; `404` in ordinary production. |
+
+FastAPI also registers these routes outside OpenAPI:
+
+| Method | Path | Access | Purpose |
+| --- | --- | --- | --- |
+| GET, HEAD | `/openapi.json` | None | OpenAPI schema |
+| GET, HEAD | `/docs` | None | Swagger UI |
+| GET, HEAD | `/docs/oauth2-redirect` | None | Swagger UI redirect helper |
+| GET, HEAD | `/redoc` | None | ReDoc reference |

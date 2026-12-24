@@ -4,6 +4,8 @@
 
 Scope: the [reconstructed repo specification](challenge-specification.md) (including its M1-M3 verification criteria), the [endpoint contracts](api-contracts.md) through the support endpoint, and the current M9 evaluation work. The original challenge brief is not in the repo. Later contracts supersede historical M3 restrictions where noted. Planned or deferred items are identified separately from passing requirements.
 
+M10 update: GitHub confirms the repository is public and was created at `2026-12-21T07:41:23Z`; the required brief unlock time, original M1-M7 contracts and G1-G2 bonus criteria are unavailable for comparison. The supplied webhook setting was not independently verified against the original brief or used for public deployment. Local Caddy TLS and the current black-box suite passed; public HTTPS, official evaluation, hosted CI and a live authorized AI run remain unverified. See the [submission draft](submission.md) and [M10 checkpoint](development-checkpoint.md#m10-deployment-preparation-and-external-gates).
+
 ## Evidence Key
 
 | ID | Actual evidence | Boundary |
@@ -64,9 +66,11 @@ The recon spec and roadmap call out observability, rate limits, dashboards, and 
 
 ## Dependency Risk Review
 
+The table records the historical M9 risk. M10 removed both affected packages by replacing the JWT library with pinned `PyJWT==2.15.1`, keeping a fixed symmetric algorithm and requiring expiry. The pinned Python requirements passed a local advisory audit with no known vulnerabilities reported. This resolves the two named dependencies in the candidate image; it does not establish a vulnerability-free system or readiness for public deployment.
+
 | Advisory | Installed dependency and severity | Affected functionality and reachability | Fix, mitigation and residual risk |
 | --- | --- | --- | --- |
 | [PYSEC-2026-4298](https://osv.dev/vulnerability/PYSEC-2026-4298), CVE-2026-85394 | `python-jose[cryptography]` 3.5.0, direct. Critical (CVSS v3 9.1). | JWT algorithm/key validation. In this app, signing and validation both use only the fixed `HS256` algorithm and a private symmetric secret. No external key or algorithm selection was found, so the advisory's affected configuration is not used. | No fixed release listed. Retain the fixed algorithm and strong dedicated secret, prohibit asymmetric/mixed-key configuration on this path, and upgrade or replace the library after compatibility review. The flagged package is still installed; configuration drift or future consumers could change reachability. |
 | [PYSEC-2026-1325](https://osv.dev/vulnerability/PYSEC-2026-1325), CVE-2024-23342 | `ecdsa` 0.19.2, transitive via `python-jose` and pinned in the lock. High (CVSS v3 7.4). | Timing issue in P-256 signing and key operations. No app path uses these operations through `ecdsa`; current JWT and webhook paths are symmetric. | No fixed release listed and upstream does not plan a fix. Do not use this package for private-key operations; remove it through a vetted signer/dependency replacement or a fixed dependency chain. Installed code remains a supply-chain exposure even though the affected functionality is not reached today. |
 
-Neither finding was suppressed. No compatible fixed release was verified. **Block public production deployment** until both are remediated or an accountable security owner explicitly approves a documented exception, with verified configuration controls. Local isolated evaluation may continue. The original challenge comparison, official evaluator, official webhook configuration, live LLM verification, public HTTPS and hosted CI are all pending.
+Neither finding was suppressed. No compatible fixed release of either original package was verified; replacement removed them from the M10 dependency set. Public deployment is still pending the external and operational gates above.

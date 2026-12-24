@@ -68,7 +68,7 @@ tests/          unit + integration (real PostgreSQL)
 
 ### 4.3 Authentication & authorization
 - Passwords hashed with bcrypt (`passlib`).
-- JWT access tokens (`python-jose`) contain subject (`user_id`) and role claim; expiry enforced.
+- JWT access tokens (`PyJWT`, fixed HS256) contain subject (`user_id`) and role claim; expiry is required and enforced.
 - `get_current_user` resolves user from DB by token subject and rejects missing/invalid/inactive users.
 - `require_roles(...)` enforces role checks from current DB-backed user.
 - Order reads additionally apply resource-level authorization (ownership/admin rules).

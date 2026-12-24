@@ -1,5 +1,24 @@
 # Development checkpoint
 
+## M10 audit
+
+- Local baseline `a6be9d558763775e6f3db85a3e490cb8f29d8599`: 357 passed, zero failed or skipped. Public GitHub repository: `https://github.com/Siva-Balan-V/tomato-live`, created `2026-12-21T07:41:23Z`; default branch `master` still points to `2efdb421487bb9b7b3e089aa7ae487061a998340`. No hosted Actions runs found.
+- Original brief and unlock timestamp unavailable. Timing, original mandatory and bonus coverage, and final submission fields cannot be certified against the reconstructed specification alone. No public deployment or paid provider verification authorized.
+- The subsequent local preparation and verification are recorded below. Do not commit, push, deploy, or provision resources without explicit authorization.
+
+## M10 deployment preparation and external gates
+
+- `compose.prod.yml` provides Caddy, a migration gate, FastAPI, Celery, the outbox relay/reconciler, PostgreSQL and Redis. Only Caddy publishes ports. `compose.prod.eval.yml` explicitly enables synthetic actor provisioning for a separate deployment; ordinary production keeps it disabled. Deployment and rollback commands are in [the runbook](deployment.md).
+- Final local image: **367 passed, 0 failed, 0 skipped** in 189.06 seconds. A full black-box workflow passed through certificate-verified loopback Caddy TLS with the evaluation overlay; `/health`, `/ready`, `/docs`, and `/openapi.json` responded. Real worker, relay, dispatch, payment with a disposable secret, assignment capacity, SSE and support fallback were exercised. Ordinary production returned 404 for eval provisioning in the separate base-stack smoke. This is not a public TLS or official evaluator run.
+- Alembic remains at `a7f3d91c0b42`, single head, no drift. A disposable PostgreSQL dump restored into a separate database at that revision with three delivered orders. The drill does not establish production restore time or recovery objectives.
+- Replaced `python-jose` with `PyJWT==2.15.1`, removed `ecdsa` and unused transitive crypto packages, and retained HS256-only validation. The two M9 advisory packages are no longer installed. `pip check` and `pip-audit --disable-pip --no-deps -r requirements.txt` passed in the isolated image; the latter reported no known vulnerabilities for the pinned Python requirements, not the operating system images. Targeted Git-history secret-pattern and artifact-path checks found no matches other than committed environment templates; this is not proof that all secret formats are absent.
+- External verification is blocked until the original brief and unlock timestamp are provided, the official webhook setting and evaluator are confirmed, and the user authorizes a push and the specific VPS/hostname. Live AI additionally requires a separate application key, provider/model confirmation, and explicit approval of the bounded request count and spend. The local M10 release does not establish a public URL, hosted CI result, live model result or official acceptance.
+
+## M10 release review
+
+- Rebuilt the release image: **367 passed, 0 failed, 0 skipped**, one reported warning in 184.34 seconds. Alembic current/head are `a7f3d91c0b42` with no drift. `pip check` and the pinned Python requirements audit passed; OS and image layers were not scanned.
+- Verified the production Compose flag stays off with a contrary shell value, the evaluator overlay requires an explicit acknowledgment, and PostgreSQL, Redis and the direct API have no published ports. Runbook corrections keep ingress stopped until internal upgrade checks pass, fail the public smoke on the first failed probe, and separate public evaluator bindings from ordinary production.
+
 Current milestone: M9 local evaluator compatibility, load and recovery verification. M8 is committed at `eeb69ba`; the committed baseline was 340 tests (the earlier M8 run was 337). M9 adds no migration. Official evaluator and paid live-model acceptance remain blocked pending the required access and authorization.
 
 ## M9 verification
