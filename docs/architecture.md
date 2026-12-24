@@ -42,7 +42,7 @@ app/
     orders/     order models/schemas/service/state machine/router
     payments|riders|dispatch  payment, rider presence, dispatch workflows
     tracking/   customer SSE snapshots, ETA, Redis Pub/Sub fanout
-    support/    future milestone
+    support/    owner-scoped fact tools, delay assessment, optional LLM adapter
   workers/      Celery app/tasks and outbox relay
 scripts/        bootstrap_admin.py
 tests/          unit + integration (real PostgreSQL)
@@ -390,6 +390,27 @@ flowchart LR
 **Internal snapshot.** `app.modules.tracking.service.load_snapshot(order_id, customer_id)` returns a `TrackingSnapshot` without opening an SSE stream. Pass the authenticated customer's ID; the service enforces ownership and active customer status. Async callers must run the synchronous read in a worker thread. Internal lifecycle timestamps are available as model attributes, not public SSE fields.
 
 **Stream limits.** ASGI sends have a 10-second timeout, shortened for event payloads by the JWT's remaining lifetime. Subscriptions are removed when the stream ends or the client disconnects. JWT expiry and terminal orders end the stream. Each connection still performs its own reads; there is no application-level cap on stream count or tracking rate limit. Deploy with proxy buffering disabled and idle timeouts that allow heartbeats. No stream capacity or production latency target has been verified.
+
+### 8.4 Customer Support (M8)
+
+`POST /api/support/ask` authenticates a customer and loads an owner-scoped, request-local set of facts using the M7 snapshot and existing order history, payment, dispatch, and offer records. The PostgreSQL facts use one read-only repeatable-read transaction, which closes before Redis enrichment and provider I/O. The six read-only tools take empty arguments: `get_order_status`, `get_order_timeline`, `get_assignment_status`, `get_tracking_snapshot`, `get_payment_status`, and `classify_delay_reason`. The timeline is capped at the latest 12 transitions and excludes actor IDs and free text.
+
+The optional OpenAI Chat Completions adapter sends normalized question topics and minimized tool facts. It sends no raw question text, order or account IDs, precise location, or free-form database text. The tool menu includes only recognized topics and their required context. The model receives JSON results and may select or order sections it actually executed. The server validates the selection and renders factual text itself. No free-form model output is returned. The tool loop has at most six distinct calls and three model requests, capped JSON sizes and completion tokens, zero retries, and a shared provider deadline. The endpoint budgets 12 seconds and reserves time for local fallback if the provider stalls. Disabled, timed-out, or invalid provider responses use the same facts locally and report `fallback`.
+
+Delay assessment compares elapsed time in the current stage with a configurable threshold, including equality:
+
+| Current stage | Anchor | Default seconds | Classification at threshold |
+|---|---|---:|---|
+| Payment pending | Order creation | 300 | `PAYMENT_DELAY` |
+| Paid, awaiting acceptance | Payment confirmation | 600 | `ACCEPTANCE_DELAY` |
+| Preparation | Restaurant acceptance | 1200 | `PREPARATION_DELAY` |
+| Dispatch | Ready time and active workflow evidence | 300 | `DISPATCH_DELAY` |
+| Awaiting pickup | Rider assignment | 900 | `PICKUP_DELAY` |
+| In transit | Pickup, with current live tracking evidence needed for delay | 1800 | `DELIVERY_DELAY` |
+
+Tune `SUPPORT_{PAYMENT,ACCEPTANCE,PREPARATION,DISPATCH,PICKUP,DELIVERY}_DELAY_SECONDS`. Each assessment returns evidence codes, timestamps, the applicable threshold and elapsed time where known, a certainty label where justified, and an operational check where useful. `NO_DELAY` means below the current stage threshold, not that delivery is on time. Missing or conflicting evidence, terminal orders, or insufficient tracking evidence for an overdue delivery can yield `UNKNOWN`. Offer expiry and a corroborated search without eligible riders are dispatch observations, not proof of the underlying cause. Classification does not use ETA as a promised deadline.
+
+Limits: Topic recognition is English and rule-based, and the endpoint is read-only and single-turn. PostgreSQL and Redis reads are not a cross-store transaction. Clock skew across services can make timestamp evidence inconsistent and yield `UNKNOWN`. No live provider evaluation or production load testing has been performed.
 
 ## 9. Observability, Testing, and Verification
 

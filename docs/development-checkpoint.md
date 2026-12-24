@@ -1,6 +1,13 @@
 # Development checkpoint
 
-Current milestone: M7 live order tracking and ETA, verified. M6 is committed at `1b06aaa`. Alembic remains at `a7f3d91c0b42` (single head, no drift); M7 adds no migration.
+Current milestone: M8 AI order support and delay classification. Implementation complete and verified with HTTP provider mocks. M7 is committed at `548167d`. Alembic remains at `a7f3d91c0b42` (single head, no drift); M8 adds no migration.
+
+## M8 verification
+
+- Completed: owner-only `POST /api/support/ask`, six read-only tools, deterministic answers and delay thresholds, and an opt-in OpenAI Chat Completions tool loop. The provider receives normalized topics and minimized facts, not raw user text or private location details.
+- M7 baseline: 233 passed. Initial M8 verification: 337 Docker tests and 104 focused evaluations passed. After review fixes, **340 passed, 0 failed, 0 skipped, 1 reported warning in 182.51 seconds** in the rebuilt Docker image without a source mount. The focused run passed 124 cases: 107 support evaluations and 17 tracking tests. Endpoint tests used real PostgreSQL and Redis; all provider traffic was mocked. `alembic current`, `heads`, and `check` passed.
+- Pending: live model compatibility and quality have not been verified. No paid API request was made. Known limitations: single-turn English topic matching, no cross-store snapshot transaction, no production load or provider cost measurements, and no inferred cause when evidence is missing.
+- Exact next action: when M9 is requested, verify the live provider before final challenge acceptance. Use a separate application key and explicit authorization to spend. Do not start M9 automatically.
 
 ## M7 verification
 
@@ -8,7 +15,7 @@ Current milestone: M7 live order tracking and ETA, verified. M6 is committed at 
 - Real Uvicorn/HTTPX streams with PostgreSQL and Redis covered authorization, initial and changed snapshots, two simultaneous customers, stale coordinates, simulated Redis and PostgreSQL errors, expiry of an open token, reconnection, terminal EOF, and disconnect cleanup.
 - Disposable Compose end-to-end run with real Celery and relay: seven tracking frames, four location updates, and EOF 0.9 ms after the delivered frame. Ping request start to SSE receipt: 14.3, 19.6, 15.8 and 14.7 ms. Status request start to SSE receipt: pickup 33.6 ms, delivery 29.7 ms. ETA samples: 1041 to 881 seconds before pickup and 241 to 81 seconds after. These are single-run local measurements, not SLOs.
 - Limits: Pub/Sub has no replay, intermediate updates can coalesce, and refresh work grows with open streams. High fanout, proxy buffering and a full infrastructure outage were not separately exercised. ETA is a geographic heuristic, not road routing.
-- Exact next action: when requested, start M8 with the authorized `load_snapshot(order_id, customer_id)` interface. M8 not started. Challenge specification unchanged.
+- The authorized `load_snapshot(order_id, customer_id)` interface is reused in M8. Challenge specification unchanged.
 
 ## M6 takeover matrix (historical)
 

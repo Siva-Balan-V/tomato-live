@@ -1,6 +1,7 @@
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +32,17 @@ class Settings(BaseSettings):
     tracking_road_factor: float = Field(default=1.25, ge=1, le=5)
     tracking_refresh_seconds: float = Field(default=5, gt=0, le=60)
     tracking_heartbeat_seconds: float = Field(default=15, gt=0, le=60)
+    support_ai_enabled: bool = False
+    support_ai_provider: Literal["openai"] = "openai"
+    support_ai_model: str = Field(default="gpt-4o-mini", min_length=1, max_length=100)
+    support_ai_api_key: SecretStr | None = None
+    support_ai_timeout_seconds: float = Field(default=5, gt=0, le=10)
+    support_payment_delay_seconds: int = Field(default=300, ge=1, le=86400)
+    support_acceptance_delay_seconds: int = Field(default=600, ge=1, le=86400)
+    support_preparation_delay_seconds: int = Field(default=1200, ge=1, le=86400)
+    support_dispatch_delay_seconds: int = Field(default=300, ge=1, le=86400)
+    support_pickup_delay_seconds: int = Field(default=900, ge=1, le=86400)
+    support_delivery_delay_seconds: int = Field(default=1800, ge=1, le=86400)
     dispatch_retry_delay_seconds: float = Field(default=2.0, gt=0, le=60)
     dispatch_search_radius_km: float = Field(default=5.0, gt=0, le=50)
     outbox_claim_lease_seconds: int = Field(default=60, ge=5, le=600)

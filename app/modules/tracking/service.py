@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
 
 from app.common.constants import OrderStatus, PaymentStatus, UserRole
 from app.core.exceptions import ForbiddenError, InvalidRequestError, NotFoundError, ServiceUnavailableError, UnauthorizedError
@@ -45,6 +46,7 @@ class TrackingSnapshot(BaseModel):
     assignment_updated_at: datetime | None = Field(default=None, exclude=True)
     assignment_picked_up_at: datetime | None = Field(default=None, exclude=True)
     assignment_completed_at: datetime | None = Field(default=None, exclude=True)
+    location_seen_at: datetime | None = Field(default=None, exclude=True)
     pickup: Coordinates | None = Field(default=None, exclude=True)
     delivery: Coordinates | None = Field(default=None, exclude=True)
 
@@ -59,6 +61,13 @@ def _latest(*timestamps: datetime | None) -> datetime:
 
 def load_snapshot(order_id: UUID, customer_id: UUID) -> TrackingSnapshot:
     """Load an owned order and its tracking state using synchronous I/O."""
+    with SessionLocal() as db:
+        snapshot = read_order_snapshot(db, order_id, customer_id)
+    return enrich_rider_location(snapshot)
+
+
+def read_order_snapshot(db: Session, order_id: UUID, customer_id: UUID) -> TrackingSnapshot:
+    """Read the authorized PostgreSQL projection within the caller's transaction."""
     statement = (
         select(
             User.role,
@@ -105,8 +114,7 @@ def load_snapshot(order_id: UUID, customer_id: UUID) -> TrackingSnapshot:
         .order_by(OrderAssignment.completed_at.desc().nulls_last(), OrderAssignment.id)
         .limit(1)
     )
-    with SessionLocal() as db:
-        row = db.execute(statement).mappings().one_or_none()
+    row = db.execute(statement).mappings().one_or_none()
 
     if row is None or not row.is_active:
         raise UnauthorizedError("Active account required")
@@ -131,14 +139,18 @@ def load_snapshot(order_id: UUID, customer_id: UUID) -> TrackingSnapshot:
         row.assignment_completed_at,
         row.pickup_updated_at if not terminal and not picked_up else None,
     )
-    snapshot = TrackingSnapshot(
+    return TrackingSnapshot(
         **row,
         updated_at=updated_at,
         location_state="terminal" if terminal else "unassigned",
         pickup=None if terminal else (row.pickup_latitude, row.pickup_longitude),
         delivery=None if terminal else (row.delivery_latitude, row.delivery_longitude),
     )
-    if terminal:
+
+
+def enrich_rider_location(snapshot: TrackingSnapshot) -> TrackingSnapshot:
+    """Add Redis facts after the PostgreSQL transaction has closed."""
+    if snapshot.status in TERMINAL_STATUSES:
         snapshot.eta_seconds = estimate_eta_seconds(snapshot.status)
         return snapshot
     if snapshot.rider_id is None:
@@ -161,6 +173,7 @@ def load_snapshot(order_id: UUID, customer_id: UUID) -> TrackingSnapshot:
         snapshot.location_state = "missing"
         return snapshot
 
+    snapshot.location_seen_at = location.last_seen_at
     snapshot.updated_at = _latest(snapshot.updated_at, location.last_seen_at)
     if (utc_now() - location.last_seen_at).total_seconds() >= store.online_ttl_seconds:
         snapshot.location_state = "stale"
@@ -175,6 +188,6 @@ def load_snapshot(order_id: UUID, customer_id: UUID) -> TrackingSnapshot:
         rider=coordinates,
         pickup=snapshot.pickup,
         delivery=snapshot.delivery,
-        picked_up=picked_up,
+        picked_up=snapshot.assignment_status == "PICKED_UP",
     )
     return snapshot

@@ -19,6 +19,7 @@
 | M5 | Complete (M5.1 location/availability) | Rider location & availability foundation | Rider provisioning/profile, availability, Redis GEO last-known location and freshness, internal nearby lookup |
 | M6 | Complete | Dispatch & order assignment | Paid `READY` trigger, outbox relay and Celery search, expiring offers, rider acceptance, assigned-rider pickup/delivery |
 | M7 | Complete | Live customer tracking and ETA | Owner-only SSE snapshots, fresh rider location, ETA, tracking smoke script; production hardening deferred |
+| M8 | Implementation complete | AI order support and delay classification | Owner-only support, six factual tools, optional provider and local fallback; 340 Docker tests passed; live model verification pending |
 
 ## 3. Completed Work
 
@@ -143,6 +144,6 @@
 
 ## 10. Suggested Next Execution Order
 
-1. **M7:** Tracking is complete. Reuse the authorized snapshot service in M8 when requested.
+1. **M9 acceptance gate:** Verify the live provider with a separate application key and explicit authorization to spend before final challenge acceptance. Start M9 only when requested.
 2. **Production hardening:** Pagination, rate limits, load tests, and observability.
 3. **Payments backlog:** Real provider and refund execution for cancelled paid orders.

@@ -503,3 +503,31 @@ data: {"code":"state_unavailable"}
 When the JWT expires or a refresh finds the caller no longer authorized, the stream closes without an error event. `DELIVERED` and `CANCELLED` send the final snapshot and close; an already-terminal order sends one snapshot and closes. Do not reconnect after receiving a terminal snapshot.
 
 During idle periods the server sends `: heartbeat` comments (default 15 seconds). Snapshots have no SSE `id:`; `Last-Event-ID` is not used. On interruption, reconnect with a valid bearer token for a newly read snapshot, not replay. Intermediate states or pings can be coalesced or missed, so treat the stream as current state, not a complete history.
+
+## 13. Order Support (M8)
+
+### POST `/api/support/ask`
+
+Use the active order owner's bearer token. The body accepts only `order_id` (UUID) and `question` (1 to 1,000 characters after trimming). There is no conversation state.
+
+```json
+{"order_id":"018f1a62-20ea-7f89-b0af-a43f30e5812d","question":"What is my order status?"}
+```
+
+Example response for a newly placed order when the provider is disabled:
+
+```json
+{
+  "order_id":"018f1a62-20ea-7f89-b0af-a43f30e5812d",
+  "answer":"Your order was placed and has not been accepted yet.",
+  "source":"fallback",
+  "tools_used":["get_order_status"],
+  "facts":{"get_order_status":{"status":"PLACED","picked_up_at":null,"delivered_at":null,"cancelled_at":null}}
+}
+```
+
+The `facts` keys match `tools_used`. Supported sections cover order status and lifecycle times, recent timeline transitions, assignment and latest offer, location freshness and estimated remaining seconds, payment and refund review, and delay classification with evidence and threshold details. Offers are not assignments. `PAST_DEADLINE` means a stored pending offer passed its deadline but has not yet been recorded as `EXPIRED`. ETA can be `null`; it is an estimate, not a delivery promise. Refund review does not confirm a refund. No rider coordinates, contact details, or private timeline text are returned.
+
+`source` is `llm_tool_calling` only when the provider selected validated sections via tools; factual text is rendered by the server in either mode. Unsupported questions return `200` with a scope reminder, `source: fallback`, and empty tools and facts. Provider failures fall back to local facts without failing the request.
+
+Errors: `401` for invalid authentication, `403` for an authenticated non-customer, identical `404` for another customer's order or a missing order, `422` for invalid input, and `503` if backend facts cannot be read or the request deadline is exhausted.

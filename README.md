@@ -11,6 +11,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby lookup, simulator, unit + real PostgreSQL/Redis integration tests.
 - **M6 (complete):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
 - **M7 (complete):** Customer-only SSE order tracking, fresh assigned-rider location, and estimated delivery time. No new database migration. Full Docker image regression: 233 passed, no skips.
+- **M8 (implementation complete):** Owner-only order support, evidence-based delay classification, deterministic fallback, and optional OpenAI tool calling. Docker regression: 340 passed; live-provider verification pending. No new database migration.
 
 ## Architecture
 
@@ -589,6 +590,20 @@ Run [`scripts/smoke_tracking.py`](scripts/smoke_tracking.py) only against a disp
 ```
 
 The script creates fixtures, signs a mock payment, waits for a real dispatch offer, and accepts it. It opens the customer's stream and checks location and decreasing ETA across sample pings before and after pickup, then checks the delivery snapshot and server EOF. It reports event counts, timings, and ETA samples on success, or exits nonzero on failure. `--dispatch-timeout` defaults to 30 seconds and `--event-timeout` to 15 seconds per SSE milestone. It attempts to make the demo rider unavailable afterwards but leaves the fixtures and order history in place. See the [development checkpoint](docs/development-checkpoint.md) for the measured local run.
+
+## AI order support (M8)
+
+Use `POST /api/support/ask` with the owning customer's bearer token and a JSON body containing `order_id` and `question`. Ask about order status, pickup, rider assignment, payment, ETA, milestones, or delays. See the [support API contract](docs/api-contracts.md#13-order-support-m8) for request and response examples.
+
+The endpoint works without an AI key. To opt in to billed provider calls, set `SUPPORT_AI_ENABLED=true`, `SUPPORT_AI_PROVIDER=openai`, `SUPPORT_AI_MODEL=gpt-4o-mini`, and a separately authorized `SUPPORT_AI_API_KEY` in the application's environment. Do not use a ChatGPT subscription or development-tool login credential. `SUPPORT_AI_TIMEOUT_SECONDS` defaults to 5 seconds. Without a usable provider, the response reports `source: fallback`. M9 must verify the live provider before final challenge acceptance, with a separate application key and explicit authorization to spend.
+
+Run the M8 evaluation against configured PostgreSQL and Redis:
+
+```bash
+pytest -q tests/unit/test_support_delay.py tests/unit/test_support_provider.py tests/integration/test_support_ask.py
+```
+
+These evaluations stub provider HTTP traffic and use real PostgreSQL and Redis for the support endpoint. See [delay rules and limits](docs/architecture.md#84-customer-support-m8).
 
 ## Health and readiness
 
