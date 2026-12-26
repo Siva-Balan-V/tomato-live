@@ -1,0 +1,36 @@
+meta {
+  name: Replay Rider Offer Acceptance
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/offers/{{offerId}}/accept
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+script:pre-request {
+  if (!bru.getVar("offerId") || !bru.getVar("assignmentId")) {
+    throw new Error("Accept Rider Offer successfully first; do not list offers again before replaying.");
+  }
+}
+
+tests {
+  test("returns the same assignment, including its current state after fulfillment", () => {
+    expect(res.getStatus()).to.equal(200);
+    const result = res.getBody();
+    expect(result.status).to.equal("accepted");
+    expect(result.assignment).to.include({
+      id: bru.getVar("assignmentId"),
+      order_id: bru.getVar("orderId"),
+      rider_id: bru.interpolate("{{riderId}}"),
+      offer_id: bru.getVar("offerId")
+    });
+    expect(result.assignment.status).to.be.oneOf(["ACTIVE", "PICKED_UP", "COMPLETED"]);
+  });
+}

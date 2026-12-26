@@ -1,0 +1,29 @@
+meta {
+  name: Ping Rider Location Near Pickup
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/location
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+body:json {
+  {"lat": {{pickupLat}}, "lng": {{pickupLng}}}
+}
+
+tests {
+  test("updates rider presence and returns a server timestamp", () => {
+    expect(res.getStatus()).to.equal(200);
+    const ping = res.getBody();
+    expect(ping).to.include({ status: "updated", rider_id: bru.interpolate("{{riderId}}") });
+    expect(ping.last_seen_at).to.be.a("string");
+    expect(Number.isFinite(Date.parse(ping.last_seen_at))).to.equal(true);
+  });
+}

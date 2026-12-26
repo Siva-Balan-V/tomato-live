@@ -1,0 +1,26 @@
+meta {
+  name: Reject Availability Update by Other Rider
+  type: http
+  seq: 7
+}
+
+patch {
+  url: {{baseUrl}}/api/riders/{{riderId}}/availability
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherRiderToken}}
+}
+
+body:json {
+  {"is_available": true}
+}
+
+tests {
+  test("a different rider cannot modify this profile's availability", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Not authorized to modify this rider");
+  });
+}

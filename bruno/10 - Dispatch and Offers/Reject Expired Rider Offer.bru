@@ -1,0 +1,29 @@
+meta {
+  name: Reject Expired Rider Offer
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/offers/{{offerId}}/accept
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+script:pre-request {
+  const expiresAt = Date.parse(bru.getVar("offerExpiresAt"));
+  if (!bru.getVar("offerId") || bru.getVar("assignmentId") || !Number.isFinite(expiresAt) || Date.now() <= expiresAt) {
+    throw new Error("Poll for a fresh offer on a separate order, then wait past expires_at without accepting or polling again.");
+  }
+}
+
+tests {
+  test("rejects a never-accepted offer after its deadline", () => {
+    expect(res.getStatus()).to.equal(409);
+    expect(res.getBody().detail).to.be.oneOf(["Offer expired", "Offer is no longer available"]);
+  });
+}

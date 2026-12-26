@@ -1,0 +1,22 @@
+meta {
+  name: Reject Offer Listing by Other Rider
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/riders/{{riderId}}/offers
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherRiderToken}}
+}
+
+tests {
+  test("a rider cannot list another rider's offers, even when there are none", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Not authorized to access these offers");
+  });
+}

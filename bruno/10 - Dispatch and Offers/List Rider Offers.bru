@@ -1,0 +1,42 @@
+meta {
+  name: List Rider Offers
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/riders/{{riderId}}/offers
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+script:pre-request {
+  bru.setVar("offerId", "");
+  bru.setVar("offerExpiresAt", "");
+}
+
+tests {
+  test("lists pending offers and captures only an offer for the current order", () => {
+    expect(res.getStatus()).to.equal(200);
+    const offers = res.getBody().offers;
+    expect(offers).to.be.an("array");
+    for (const offer of offers) {
+      expect(offer.status).to.equal("PENDING");
+      expect(offer.offer_id).to.be.a("string").and.not.be.empty;
+      expect(offer.order_id).to.be.a("string");
+      expect(offer.pickup.lat).to.be.a("number");
+      expect(offer.pickup.lng).to.be.a("number");
+      expect(Date.parse(offer.expires_at) - Date.parse(offer.offered_at)).to.equal(30000);
+    }
+    const match = offers.find(offer => offer.order_id === bru.getVar("orderId"));
+    if (match) {
+      expect(match.restaurant_id).to.equal(bru.interpolate("{{restaurantId}}"));
+      bru.setVar("offerId", match.offer_id);
+      bru.setVar("offerExpiresAt", match.expires_at);
+    }
+  });
+}

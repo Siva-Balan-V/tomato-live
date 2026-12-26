@@ -1,0 +1,26 @@
+meta {
+  name: Set Rider Unavailable
+  type: http
+  seq: 5
+}
+
+patch {
+  url: {{baseUrl}}/api/riders/{{riderId}}/availability
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+body:json {
+  {"is_available": false}
+}
+
+tests {
+  test("rider opts out of new assignments", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().rider).to.include({ id: bru.interpolate("{{riderId}}"), is_available: false });
+  });
+}

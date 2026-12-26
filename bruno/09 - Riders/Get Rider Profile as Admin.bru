@@ -1,0 +1,22 @@
+meta {
+  name: Get Rider Profile as Admin
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/riders/{{riderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+tests {
+  test("admin can read a rider profile", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().rider.id).to.equal(bru.interpolate("{{riderId}}"));
+  });
+}

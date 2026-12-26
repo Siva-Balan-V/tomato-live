@@ -1,0 +1,26 @@
+meta {
+  name: Reject Location Update by Other Rider
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/location
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherRiderToken}}
+}
+
+body:json {
+  {"lat": {{pickupLat}}, "lng": {{pickupLng}}}
+}
+
+tests {
+  test("wrong rider cannot write this rider's location", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Not authorized to modify this rider location");
+  });
+}

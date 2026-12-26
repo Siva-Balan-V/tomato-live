@@ -1,0 +1,40 @@
+meta {
+  name: Accept Rider Offer
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/offers/{{offerId}}/accept
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+script:pre-request {
+  bru.setVar("assignmentId", "");
+  if (!bru.getVar("offerId")) {
+    throw new Error("Poll List Rider Offers for the current order first, then accept promptly.");
+  }
+}
+
+tests {
+  test("accepts a live offer for the rider and creates an ACTIVE assignment", () => {
+    expect(res.getStatus()).to.equal(200);
+    const result = res.getBody();
+    expect(result.status).to.equal("accepted");
+    expect(result.assignment).to.include({
+      order_id: bru.getVar("orderId"),
+      rider_id: bru.interpolate("{{riderId}}"),
+      offer_id: bru.getVar("offerId"),
+      status: "ACTIVE",
+      picked_up_at: null,
+      completed_at: null
+    });
+    expect(result.assignment.id).to.be.a("string").and.not.be.empty;
+    bru.setVar("assignmentId", result.assignment.id);
+  });
+}

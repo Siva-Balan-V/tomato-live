@@ -1,0 +1,25 @@
+meta {
+  name: Get My Rider Profile
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/riders/me
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+tests {
+  test("resolves the rider profile UUID, not the user UUID", () => {
+    expect(res.getStatus()).to.equal(200);
+    const rider = res.getBody().rider;
+    expect(rider.id).to.be.a("string").and.not.be.empty;
+    expect(rider.user_id).to.be.a("string").and.not.equal(rider.id);
+    bru.setVar("riderId", rider.id);
+  });
+}

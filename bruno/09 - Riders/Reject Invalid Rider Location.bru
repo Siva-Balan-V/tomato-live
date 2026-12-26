@@ -1,0 +1,25 @@
+meta {
+  name: Reject Invalid Rider Location
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/location
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+body:json {
+  {"lat": 86, "lng": 0}
+}
+
+tests {
+  test("validates the narrower Redis GEO latitude range", () => {
+    expect(res.getStatus()).to.equal(422);
+  });
+}

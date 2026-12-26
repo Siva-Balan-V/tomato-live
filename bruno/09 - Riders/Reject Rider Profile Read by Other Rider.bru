@@ -1,0 +1,22 @@
+meta {
+  name: Reject Rider Profile Read by Other Rider
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/riders/{{riderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherRiderToken}}
+}
+
+tests {
+  test("a different rider cannot read this profile", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Not authorized to access this rider");
+  });
+}

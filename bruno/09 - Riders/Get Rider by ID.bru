@@ -1,0 +1,22 @@
+meta {
+  name: Get Rider by ID
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/riders/{{riderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+tests {
+  test("owner reads their rider profile by profile ID", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().rider.id).to.equal(bru.interpolate("{{riderId}}"));
+  });
+}
