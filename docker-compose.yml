@@ -26,6 +26,8 @@ services:
     environment: &worker_environment
       DATABASE_URL: postgresql+psycopg://tomato:tomato@postgres:5432/tomato_live
       REDIS_URL: redis://redis:6379/0
+      SUPPORT_AI_ENABLED: 'false'
+      SUPPORT_AI_API_KEY: ''
     depends_on: &worker_dependencies
       postgres:
         condition: service_healthy
