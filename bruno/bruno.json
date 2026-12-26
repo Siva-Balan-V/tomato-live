@@ -1,0 +1,6 @@
+{
+  "version": "1",
+  "name": "Tomato Live API",
+  "type": "collection",
+  "ignore": ["node_modules", ".git", "tools", "helpers"]
+}
