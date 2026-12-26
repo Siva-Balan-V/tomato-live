@@ -105,6 +105,23 @@ def test_owner_can_update_own_restaurant(client, db_session) -> None:
     assert response.json()["latitude"] == 12.5
 
 
+def test_create_and_update_restaurant_at_coordinate_boundaries(client, db_session) -> None:
+    admin = create_user(db_session, role=UserRole.ADMIN)
+    headers = auth_headers(client, admin.email)
+    created = client.post(
+        "/api/admin/restaurants", json={**_provision_payload(), "latitude": 90, "longitude": 180}, headers=headers
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert (body["latitude"], body["longitude"]) == (90, 180)
+
+    updated = client.patch(
+        f"/api/restaurants/{body['id']}", json={"latitude": -90, "longitude": -180}, headers=headers
+    )
+    assert updated.status_code == 200, updated.text
+    assert (updated.json()["latitude"], updated.json()["longitude"]) == (-90, -180)
+
+
 def test_owner_cannot_update_another_restaurant(client, db_session) -> None:
     owner_a = create_user(db_session, role=UserRole.RESTAURANT)
     owner_b = create_user(db_session, role=UserRole.RESTAURANT)
@@ -185,13 +202,14 @@ def test_invalid_menu_prices_rejected(client, db_session, price) -> None:
 
 def test_invalid_coordinates_rejected(client, db_session) -> None:
     admin = create_user(db_session, role=UserRole.ADMIN)
-    bad_lat = _provision_payload()
-    bad_lat["latitude"] = 91
-    assert client.post("/api/admin/restaurants", json=bad_lat, headers=auth_headers(client, admin.email)).status_code == 422
-
-    bad_lon = _provision_payload()
-    bad_lon["longitude"] = -181
-    assert client.post("/api/admin/restaurants", json=bad_lon, headers=auth_headers(client, admin.email)).status_code == 422
+    owner = create_user(db_session, role=UserRole.RESTAURANT)
+    restaurant = create_restaurant(db_session, owner=owner)
+    headers = auth_headers(client, admin.email)
+    for coordinates in ({"latitude": 91}, {"longitude": -181}, {"latitude": "NaN"}, {"longitude": "Infinity"}):
+        created = client.post("/api/admin/restaurants", json={**_provision_payload(), **coordinates}, headers=headers)
+        assert created.status_code == 422, created.text
+        updated = client.patch(f"/api/restaurants/{restaurant.id}", json=coordinates, headers=headers)
+        assert updated.status_code == 422, updated.text
 
 
 def test_inactive_restaurant_and_unavailable_menu_handling(client, db_session) -> None:

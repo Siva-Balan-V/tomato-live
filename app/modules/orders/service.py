@@ -170,8 +170,8 @@ def create_order(
             total=total,
             currency=CURRENCY,
             delivery_address=payload.delivery_address.strip(),
-            delivery_latitude=to_decimal_coordinate(payload.delivery_latitude),
-            delivery_longitude=to_decimal_coordinate(payload.delivery_longitude),
+            delivery_latitude=to_decimal_coordinate(payload.delivery_latitude, axis="latitude"),
+            delivery_longitude=to_decimal_coordinate(payload.delivery_longitude, axis="longitude"),
         )
         for item in order_items:
             item.order = order

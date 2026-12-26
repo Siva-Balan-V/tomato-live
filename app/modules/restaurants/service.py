@@ -1,4 +1,5 @@
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -15,14 +16,17 @@ COORDINATE_QUANT = Decimal("0.000001")
 MONEY_QUANT = Decimal("0.01")
 
 
-def to_decimal_coordinate(value: float) -> Decimal:
+def to_decimal_coordinate(value: float, *, axis: Literal["latitude", "longitude"]) -> Decimal:
     try:
-        decimal_value = Decimal(str(value)).quantize(COORDINATE_QUANT)
+        decimal_value = Decimal(str(value))
     except (InvalidOperation, ValueError) as exc:
         raise ValueError("Invalid coordinate") from exc
-    if not Decimal("-90") <= decimal_value <= Decimal("90"):
-        raise ValueError("latitude out of range")
-    return decimal_value
+    if not decimal_value.is_finite():
+        raise ValueError("Invalid coordinate")
+    limit = 90 if axis == "latitude" else 180
+    if not -limit <= decimal_value <= limit:
+        raise ValueError(f"{axis} out of range")
+    return decimal_value.quantize(COORDINATE_QUANT)
 
 
 def to_decimal_money(value: Decimal | float | str) -> Decimal:
@@ -48,8 +52,8 @@ def provision_restaurant(
     longitude: float,
 ) -> tuple[User, Restaurant]:
     normalized_email = email.strip().lower()
-    lat = to_decimal_coordinate(latitude)
-    lon = to_decimal_coordinate(longitude)
+    lat = to_decimal_coordinate(latitude, axis="latitude")
+    lon = to_decimal_coordinate(longitude, axis="longitude")
 
     owner = User(
         full_name=full_name.strip(),
@@ -140,9 +144,9 @@ def update_restaurant(
     if address is not None:
         restaurant.address = address.strip()
     if latitude is not None:
-        restaurant.latitude = to_decimal_coordinate(latitude)
+        restaurant.latitude = to_decimal_coordinate(latitude, axis="latitude")
     if longitude is not None:
-        restaurant.longitude = to_decimal_coordinate(longitude)
+        restaurant.longitude = to_decimal_coordinate(longitude, axis="longitude")
     if is_open is not None:
         restaurant.is_open = is_open
     if is_active is not None:

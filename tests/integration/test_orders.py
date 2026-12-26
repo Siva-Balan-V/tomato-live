@@ -44,7 +44,7 @@ def test_successful_order_creation_and_initial_history(client, db_session) -> No
     menu_item = create_menu_item(db_session, restaurant=restaurant, price=Decimal("10.50"))
     headers = auth_headers(client, customer.email)
 
-    response = _create(client, headers, _order_payload(restaurant, [_item(menu_item, 2)]))
+    response = _create(client, headers, _order_payload(restaurant, [_item(menu_item, 2)], delivery_longitude=-179.1234567))
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "PLACED"
@@ -64,6 +64,7 @@ def test_successful_order_creation_and_initial_history(client, db_session) -> No
 
     order = db_session.scalar(select(Order).where(Order.id == uuid.UUID(body["id"])))
     assert order is not None
+    assert order.delivery_longitude == Decimal("-179.123457")
     assert order.status == OrderStatus.PLACED
     assert order.payment_status == PaymentStatus.PENDING
     assert db_session.scalar(select(func.count()).select_from(OrderItem)) == 1
