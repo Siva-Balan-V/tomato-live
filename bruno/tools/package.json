@@ -1,0 +1,12 @@
+{
+  "name": "tomato-bruno-verifier",
+  "private": true,
+  "scripts": { "verify": "node verify.cjs" },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@usebruno/lang": "0.42.0",
+    "acorn": "8.15.0",
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1"
+  }
+}
