@@ -1,0 +1,28 @@
+meta {
+  name: Deactivate Restaurant as Admin
+  type: http
+  seq: 5
+}
+
+patch {
+  url: {{baseUrl}}/api/restaurants/{{adminRestaurantId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+body:json {
+  { "is_active": false }
+}
+
+tests {
+  test("Deactivates the admin-only restaurant fixture", () => {
+    expect(res.getStatus()).to.equal(200);
+    const restaurant = res.getBody();
+    expect(restaurant.id).to.equal(bru.getVar("adminRestaurantId"));
+    expect(restaurant.is_active).to.equal(false);
+  });
+}

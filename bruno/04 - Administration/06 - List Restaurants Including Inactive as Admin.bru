@@ -1,0 +1,30 @@
+meta {
+  name: List Restaurants Including Inactive as Admin
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/restaurants?include_inactive=true&limit=100&offset=0
+  body: none
+  auth: bearer
+}
+
+params:query {
+  include_inactive: true
+  limit: 100
+  offset: 0
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+tests {
+  test("Includes the newly deactivated restaurant in the admin catalog", () => {
+    expect(res.getStatus()).to.equal(200);
+    const { items } = res.getBody();
+    const restaurant = items.find(({ id }) => id === bru.getVar("adminRestaurantId"));
+    expect(restaurant).to.have.property("is_active", false);
+  });
+}

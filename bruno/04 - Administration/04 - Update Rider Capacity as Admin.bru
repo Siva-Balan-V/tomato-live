@@ -1,0 +1,28 @@
+meta {
+  name: Update Rider Capacity as Admin
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{baseUrl}}/api/admin/riders/{{adminRiderId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+body:json {
+  { "max_capacity": 2 }
+}
+
+tests {
+  test("Updates capacity on the admin-only rider fixture", () => {
+    expect(res.getStatus()).to.equal(200);
+    const { rider } = res.getBody();
+    expect(rider.id).to.equal(bru.getVar("adminRiderId"));
+    expect(rider.max_capacity).to.equal(2);
+  });
+}

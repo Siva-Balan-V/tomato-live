@@ -1,0 +1,25 @@
+meta {
+  name: Reject Invalid Rider Capacity
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/eval/actors
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "riders": 1,
+    "rider_capacity": 0
+  }
+}
+
+tests {
+  test("Rejects a rider capacity below one before provisioning", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.some((error) => error.loc.includes("rider_capacity"))).to.equal(true);
+  });
+}

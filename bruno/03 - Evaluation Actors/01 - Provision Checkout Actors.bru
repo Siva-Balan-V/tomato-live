@@ -1,0 +1,44 @@
+meta {
+  name: Provision Checkout Actors
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/api/eval/actors
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "customers": 1,
+    "restaurants": 1,
+    "riders": 1,
+    "near": { "lat": 11.0168, "lng": 76.9558 },
+    "rider_capacity": 1
+  }
+}
+
+tests {
+  test("Provisions one actor per role and returns non-cacheable credentials", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getHeader("cache-control")).to.equal("no-store");
+    const { customers, restaurants, riders } = res.getBody();
+    for (const actors of [customers, restaurants, riders]) {
+      expect(actors).to.be.an("array").with.lengthOf(1);
+      expect(actors[0].id).to.be.a("string").and.not.be.empty;
+      expect(actors[0].token).to.be.a("string").and.not.be.empty;
+    }
+    const [customer] = customers;
+    const [restaurant] = restaurants;
+    const [rider] = riders;
+    expect(rider.capacity).to.equal(1);
+    bru.setVar("customerId", customer.id);
+    bru.setVar("customerToken", customer.token);
+    bru.setVar("restaurantId", restaurant.id);
+    bru.setVar("restaurantOwnerToken", restaurant.token);
+    bru.setVar("riderId", rider.id);
+    bru.setVar("riderToken", rider.token);
+  });
+}

@@ -1,0 +1,40 @@
+meta {
+  name: Provision Other Actors
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/eval/actors
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "customers": 1,
+    "restaurants": 0,
+    "riders": 1,
+    "rider_capacity": 1
+  }
+}
+
+tests {
+  test("Creates separate actors for ownership checks", () => {
+    expect(res.getStatus()).to.equal(200);
+    const { customers, restaurants, riders } = res.getBody();
+    expect(customers).to.be.an("array").with.lengthOf(1);
+    expect(restaurants).to.be.an("array").that.is.empty;
+    expect(riders).to.be.an("array").with.lengthOf(1);
+    const [customer] = customers;
+    const [rider] = riders;
+    expect(customer.id).to.be.a("string").and.not.be.empty;
+    expect(customer.id).not.to.equal(bru.getVar("customerId"));
+    expect(rider.id).to.be.a("string").and.not.be.empty;
+    expect(rider.id).not.to.equal(bru.getVar("riderId"));
+    expect(customer.token).to.be.a("string").and.not.be.empty;
+    expect(rider.token).to.be.a("string").and.not.be.empty;
+    bru.setVar("otherCustomerToken", customer.token);
+    bru.setVar("otherRiderToken", rider.token);
+  });
+}

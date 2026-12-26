@@ -1,0 +1,37 @@
+meta {
+  name: Provision Rider as Admin
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/admin/riders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+body:json {
+  {
+    "full_name": "Bruno Admin-Provisioned Rider",
+    "email": "bruno-rider-{{$guid}}@example.com",
+    "password": "{{$guid}}",
+    "max_capacity": 1
+  }
+}
+
+tests {
+  test("Creates an active rider profile without returning a password", () => {
+    expect(res.getStatus()).to.equal(201);
+    const { rider } = res.getBody();
+    expect(rider.id).to.be.a("string").and.not.be.empty;
+    expect(rider.max_capacity).to.equal(1);
+    expect(rider.is_active).to.equal(true);
+    expect(rider.is_available).to.equal(true);
+    expect(rider).not.to.have.any.keys("password", "password_hash");
+    bru.setVar("adminRiderId", rider.id);
+  });
+}
