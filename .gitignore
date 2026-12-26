@@ -5,6 +5,9 @@ __pycache__/
 .env.*
 !.env.example
 *.env
+/Output- Screenshots/
+.bruno-session.*
+*.har
 .pytest_cache/
 .coverage
 htmlcov/

@@ -1,7 +1,13 @@
-.git
-.env
-.env.*
-!.env.example
-.venv
+# Allow only the application, migrations, scripts and CI tests into the image.
+# In particular, Git ignore rules do not protect local Bruno sessions or exports.
+**
+!requirements.txt
+!alembic.ini
+!app/
+!scripts/
+!tests/
+**/.env
+**/.env.*
+**/*.env
 **/__pycache__
-.pytest_cache
+**/.pytest_cache
