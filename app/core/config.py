@@ -1,7 +1,8 @@
 from functools import lru_cache
+import re
 from typing import Literal
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,10 +35,11 @@ class Settings(BaseSettings):
     tracking_refresh_seconds: float = Field(default=5, gt=0, le=60)
     tracking_heartbeat_seconds: float = Field(default=15, gt=0, le=60)
     support_ai_enabled: bool = False
-    support_ai_provider: Literal["openai"] = "openai"
+    support_ai_provider: Literal["openai", "gemini"] = "openai"
     support_ai_model: str = Field(default="gpt-4o-mini", min_length=1, max_length=100)
     support_ai_api_key: SecretStr | None = None
-    support_ai_timeout_seconds: float = Field(default=5, gt=0, le=10)
+    support_ai_timeout_seconds: float = Field(default=10, gt=0, le=10)
+    support_ai_gemini_max_requests_per_minute: int = Field(default=12, ge=1, le=60)
     support_payment_delay_seconds: int = Field(default=300, ge=1, le=86400)
     support_acceptance_delay_seconds: int = Field(default=600, ge=1, le=86400)
     support_preparation_delay_seconds: int = Field(default=1200, ge=1, le=86400)
@@ -91,6 +93,23 @@ class Settings(BaseSettings):
         if value in placeholders or len(value) < 16:
             raise ValueError("PAYMENT_WEBHOOK_SECRET must be a secure non-placeholder value")
         return value
+
+    @field_validator("support_ai_api_key")
+    @classmethod
+    def validate_support_ai_api_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        return value if value.get_secret_value().strip() else None
+
+    @model_validator(mode="after")
+    def validate_support_ai_model(self) -> "Settings":
+        model = self.support_ai_model.strip()
+        if not model or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", model) or model.startswith("sk-"):
+            raise ValueError("SUPPORT_AI_MODEL must be a safe non-empty model token")
+        if self.support_ai_provider == "gemini" and not re.fullmatch(r"gemini-[A-Za-z0-9._-]{1,80}", model):
+            raise ValueError("SUPPORT_AI_PROVIDER=gemini requires a gemini-* model")
+        self.support_ai_model = model
+        return self
 
 
 @lru_cache

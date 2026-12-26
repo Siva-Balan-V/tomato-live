@@ -1,16 +1,20 @@
 import asyncio
-import json
-import math
-import re
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import json
+import math
+import re
+from uuid import uuid4
 
 import httpx
 
 from app.core.config import settings
 
-_URL = "https://api.openai.com/v1/chat/completions"
+_ENDPOINTS = {
+    "openai": "https://api.openai.com/v1/chat/completions",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+}
 _MAX_TURNS = 3
 _MAX_CALLS = 6
 _MAX_TOOLS = 128
@@ -21,6 +25,23 @@ _MAX_RESPONSE_BYTES = 32 * 1024
 _MAX_COMPLETION_TOKENS = 1024
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_GEMINI_LIMITER_KEY = "tomato:support_ai:gemini:rpm"
+_GEMINI_LIMITER_WINDOW_MS = 60_000
+_GEMINI_LIMITER_LUA = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local window = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+local key = KEYS[1]
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+if redis.call('ZCARD', key) >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')[2]
+  return math.max(1, tonumber(oldest) + window - now)
+end
+redis.call('ZADD', key, now, ARGV[3])
+redis.call('PEXPIRE', key, window + 1000)
+return 0
+"""
 
 
 @dataclass
@@ -72,7 +93,38 @@ def _tool_result(execute: Callable[[str], dict], name: str) -> str:
     return _encode_json(result, _MAX_RESULT_BYTES).decode()
 
 
-async def _completion(client: httpx.AsyncClient, payload: dict, trace: list[CompletionTrace] | None) -> tuple[str, dict]:
+def _gemini_reserve_slot() -> int:
+    from app.core.redis import get_redis_client
+
+    limit = getattr(settings, "support_ai_gemini_max_requests_per_minute", 12)
+    if type(limit) is not int or not 1 <= limit <= 60:
+        return -1
+    wait = get_redis_client().eval(
+        _GEMINI_LIMITER_LUA, 1, _GEMINI_LIMITER_KEY, str(_GEMINI_LIMITER_WINDOW_MS),
+        str(limit), uuid4().hex,
+    )
+    return int(wait)
+
+
+async def _reserve_gemini_request(deadline: float, loop: asyncio.AbstractEventLoop) -> bool:
+    while True:
+        if loop.time() >= deadline:
+            return False
+        try:
+            wait_ms = await asyncio.to_thread(_gemini_reserve_slot)
+        except Exception:
+            return False
+        if wait_ms <= 0:
+            return True
+        delay = wait_ms / 1000
+        if delay >= deadline - loop.time():
+            return False
+        await asyncio.sleep(delay)
+
+
+async def _completion(
+    client: httpx.AsyncClient, payload: dict, trace: list[CompletionTrace] | None, provider: str,
+) -> tuple[str, dict]:
     body = _encode_json(payload, _MAX_REQUEST_BYTES)
     attempt = None
     if trace is not None:
@@ -80,7 +132,7 @@ async def _completion(client: httpx.AsyncClient, payload: dict, trace: list[Comp
         trace.append(attempt)
 
     response_body = bytearray()
-    async with client.stream("POST", _URL, content=body) as response:
+    async with client.stream("POST", _ENDPOINTS[provider], content=body) as response:
         if attempt is not None:
             attempt.http_status = response.status_code
         response.raise_for_status()
@@ -108,10 +160,11 @@ async def _completion(client: httpx.AsyncClient, payload: dict, trace: list[Comp
     choice = choices[0]
     finish = choice.get("finish_reason")
     message = choice.get("message")
+    allowed_roles = ("assistant", "model") if provider == "gemini" else ("assistant",)
     if (
         not isinstance(finish, str)
         or not isinstance(message, dict)
-        or message.get("role") != "assistant"
+        or message.get("role") not in allowed_roles
         or message.get("refusal") is not None
         or message.get("function_call") is not None
     ):
@@ -119,7 +172,23 @@ async def _completion(client: httpx.AsyncClient, payload: dict, trace: list[Comp
     return finish, message
 
 
-def _validate_calls(calls: object, menu: set[str], executed: set[str], ids: set[str]) -> list[dict]:
+def _normalize_extra_content(value: object, provider: str) -> dict | None:
+    if provider != "gemini" or value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"google"}:
+        raise ValueError("Invalid extra content")
+    google = value["google"]
+    if not isinstance(google, dict) or set(google) != {"thought_signature"}:
+        raise ValueError("Invalid Google extra content")
+    signature = google["thought_signature"]
+    if not isinstance(signature, str) or not signature or len(signature) > _MAX_REQUEST_BYTES:
+        raise ValueError("Invalid thought signature")
+    return {"google": {"thought_signature": signature}}
+
+
+def _validate_calls(
+    calls: object, menu: set[str], executed: set[str], ids: set[str], provider: str,
+) -> list[dict]:
     if not isinstance(calls, list) or not 1 <= len(calls) <= _MAX_CALLS - len(executed):
         raise ValueError("Invalid number of tool calls")
 
@@ -141,14 +210,18 @@ def _validate_calls(calls: object, menu: set[str], executed: set[str], ids: set[
             raise ValueError("Unknown or repeated tool name")
         if not isinstance(args, str) or len(args) > 128 or _load_json(args) != {}:
             raise ValueError("Expected empty tool arguments")
+        extra = _normalize_extra_content(call.get("extra_content"), provider)
 
         seen_ids.add(call_id)
         names.add(name)
-        validated.append({
+        normalized = {
             "id": call_id,
             "type": "function",
             "function": {"name": name, "arguments": "{}"},
-        })
+        }
+        if extra is not None:
+            normalized["extra_content"] = extra
+        validated.append(normalized)
     return validated
 
 
@@ -160,14 +233,15 @@ async def choose_sections(
 ) -> tuple[str, ...] | None:
     """Return only names of executed sections, or None to use the local fallback.
 
-    Only pass data safe to send to OpenAI. The callback must be read-only and
-    safe to run in a worker thread, which may finish after the deadline.
+    Only pass data safe to send to the configured provider. The callback must be
+    read-only and safe to run in a worker thread, which may finish after the deadline.
     """
     if not getattr(settings, "support_ai_enabled", False):
         return None
 
     try:
-        if settings.support_ai_provider != "openai" or settings.support_ai_api_key is None:
+        provider = settings.support_ai_provider
+        if provider not in _ENDPOINTS or settings.support_ai_api_key is None:
             return None
         key = settings.support_ai_api_key.get_secret_value().strip()
         model = settings.support_ai_model
@@ -192,17 +266,15 @@ async def choose_sections(
         for name, description in tools.items():
             if not _TOOL_NAME.fullmatch(name) or len(description) > _MAX_REQUEST_BYTES:
                 return None
-            definitions.append({
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": description,
-                    "strict": True,
-                    "parameters": {
-                        "type": "object", "properties": {}, "required": [], "additionalProperties": False,
-                    },
-                },
-            })
+            function = {"name": name, "description": description}
+            if provider == "openai":
+                function["strict"] = True
+                function["parameters"] = {
+                    "type": "object", "properties": {}, "required": [], "additionalProperties": False,
+                }
+            else:
+                function["parameters"] = {"type": "object", "properties": {}}
+            definitions.append({"type": "function", "function": function})
 
         messages = [
             {"role": "system", "content": (
@@ -231,6 +303,8 @@ async def choose_sections(
             for turn in range(_MAX_TURNS):
                 if loop.time() >= deadline:
                     return None
+                if provider == "gemini" and not await _reserve_gemini_request(deadline, loop):
+                    return None
                 final_only = turn == _MAX_TURNS - 1 or len(executed) == _MAX_CALLS
                 payload = {
                     "model": model,
@@ -238,11 +312,14 @@ async def choose_sections(
                     "tools": definitions,
                     "tool_choice": "none" if final_only else ("required" if turn == 0 else "auto"),
                     "max_completion_tokens": _MAX_COMPLETION_TOKENS,
-                    "store": False,
                 }
-                if final_only:
-                    payload["response_format"] = {"type": "json_object"}
-                finish, message = await _completion(client, payload, trace)
+                if provider == "openai":
+                    payload["store"] = False
+                    if final_only:
+                        payload["response_format"] = {"type": "json_object"}
+                else:
+                    payload["reasoning_effort"] = "minimal"
+                finish, message = await _completion(client, payload, trace, provider)
                 calls = message.get("tool_calls")
                 content = message.get("content")
                 if finish == "stop" and calls in (None, []) and executed and isinstance(content, str):
@@ -261,7 +338,7 @@ async def choose_sections(
 
                 if final_only or finish != "tool_calls" or content not in (None, ""):
                     return None
-                batch = _validate_calls(calls, menu, executed, ids)
+                batch = _validate_calls(calls, menu, executed, ids, provider)
                 messages.append({"role": "assistant", "tool_calls": batch})
                 for call in batch:
                     if loop.time() >= deadline:
@@ -270,7 +347,10 @@ async def choose_sections(
                     result = await asyncio.to_thread(_tool_result, execute, name)
                     if trace is not None:
                         trace[-1].tools_executed.append(name)
-                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                    tool_message = {"role": "tool", "tool_call_id": call["id"], "content": result}
+                    if provider == "gemini":
+                        tool_message["name"] = name
+                    messages.append(tool_message)
                     executed.add(name)
                     ids.add(call["id"])
     except Exception:

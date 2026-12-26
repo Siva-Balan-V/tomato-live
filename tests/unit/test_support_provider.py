@@ -21,6 +21,19 @@ def _completion(finish, content=None, **fields):
     }]})
 
 
+def _gemini_completion(finish, content=None, role="model", **fields):
+    return httpx.Response(200, json={"choices": [{
+        "finish_reason": finish, "message": {"role": role, "content": content, **fields},
+    }]})
+
+
+def _signature_call(name="orders", call_id="call_1", signature="signature-A"):
+    return {
+        **_call(name, call_id),
+        "extra_content": {"google": {"thought_signature": signature}},
+    }
+
+
 @pytest.fixture
 def api(monkeypatch):
     config = SimpleNamespace(
@@ -37,9 +50,14 @@ def api(monkeypatch):
         reply = replies.pop(0)
         return await reply(request) if callable(reply) else reply
 
+    async def allow_gemini(deadline, loop):
+        return True
+
+    real_reserve = provider._reserve_gemini_request
     real_client = httpx.AsyncClient
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(provider, "settings", config)
+    monkeypatch.setattr(provider, "_reserve_gemini_request", allow_gemini)
     monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw))
 
     def execute(name):
@@ -49,7 +67,8 @@ def api(monkeypatch):
     async def choose(tools=_TOOLS, required=("orders",), question="How is my order?", callback=execute):
         return await provider.choose_sections(question, tools, callback, required)
 
-    return SimpleNamespace(config=config, requests=requests, replies=replies, executed=executed, choose=choose)
+    return SimpleNamespace(config=config, requests=requests, replies=replies, executed=executed, choose=choose,
+                           real_reserve=real_reserve)
 
 
 @pytest.mark.asyncio
@@ -240,3 +259,132 @@ async def test_caps_response_while_streaming(api):
     assert await api.choose() is None
     assert stream.chunks_read == 3
     assert not api.executed
+
+
+@pytest.mark.asyncio
+async def test_gemini_tool_round_trip_preserves_thought_signature(api):
+    vars(api.config).update({
+        "support_ai_provider": "gemini",
+        "support_ai_model": "gemini-3.1-flash-lite",
+        "support_ai_api_key": SecretStr("mock-gemini-key"),
+    })
+    api.replies.extend([
+        _gemini_completion("tool_calls", tool_calls=[_signature_call(), _call("delivery", "call_2")]),
+        _gemini_completion("stop", '{"sections":["orders","delivery"]}', role="assistant"),
+    ])
+
+    assert await api.choose() == ("orders", "delivery")
+    assert api.executed == ["orders", "delivery"]
+    first, second = api.requests
+    assert str(first.url) == str(second.url) == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    assert first.headers["authorization"] == "Bearer mock-gemini-key"
+    initial, followup = (json.loads(request.content) for request in api.requests)
+    assert initial["model"] == "gemini-3.1-flash-lite"
+    assert initial["reasoning_effort"] == "minimal"
+    assert initial["tool_choice"] == "required"
+    assert "store" not in initial and "response_format" not in initial
+    assert initial["tools"] == [
+        {"type": "function", "function": {
+            "name": name, "description": description,
+            "parameters": {"type": "object", "properties": {}},
+        }} for name, description in _TOOLS.items()
+    ]
+    assert followup["messages"][2:] == [
+        {"role": "assistant", "tool_calls": [
+            _signature_call(), _call("delivery", "call_2"),
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "name": "orders", "content": '{"result":"orders"}'},
+        {"role": "tool", "tool_call_id": "call_2", "name": "delivery", "content": '{"result":"delivery"}'},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_gemini_preserves_sequential_signatures_across_turns(api):
+    vars(api.config).update({
+        "support_ai_provider": "gemini",
+        "support_ai_model": "gemini-3.1-flash-lite",
+        "support_ai_api_key": SecretStr("mock-gemini-key"),
+    })
+    api.replies.extend([
+        _gemini_completion("tool_calls", tool_calls=[_signature_call()]),
+        _gemini_completion("tool_calls", tool_calls=[_signature_call("delivery", "call_2", "signature-B")]),
+        _gemini_completion("stop", '{"sections":["orders","delivery"]}'),
+    ])
+
+    assert await api.choose() == ("orders", "delivery")
+    payloads = [json.loads(request.content) for request in api.requests]
+    assert [payload["tool_choice"] for payload in payloads] == ["required", "auto", "none"]
+    assert payloads[1]["messages"][2]["tool_calls"] == [_signature_call()]
+    assert payloads[2]["messages"][4]["tool_calls"] == [_signature_call("delivery", "call_2", "signature-B")]
+    assert payloads[1]["messages"][3]["name"] == "orders"
+    assert payloads[2]["messages"][5]["name"] == "delivery"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra_content", [
+    {"google": {"thought_signature": ""}},
+    {"google": {"thought_signature": 123}},
+    {"google": {}},
+    {"google": {"thought_signature": "sig", "extra": "value"}},
+    {"other": {"thought_signature": "sig"}},
+])
+async def test_gemini_rejects_malformed_thought_signatures(api, extra_content):
+    vars(api.config).update({
+        "support_ai_provider": "gemini",
+        "support_ai_model": "gemini-3.1-flash-lite",
+        "support_ai_api_key": SecretStr("mock-gemini-key"),
+    })
+    invalid = {**_call(), "extra_content": extra_content}
+    api.replies.append(_gemini_completion("tool_calls", tool_calls=[invalid]))
+    assert await api.choose() is None
+    assert not api.executed
+    assert len(api.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_limiter_waits_or_falls_back_without_calling_provider(api, monkeypatch):
+    vars(api.config).update({
+        "support_ai_provider": "gemini",
+        "support_ai_model": "gemini-3.1-flash-lite",
+        "support_ai_api_key": SecretStr("mock-gemini-key"),
+        "support_ai_timeout_seconds": 0.2,
+    })
+    monkeypatch.setattr(provider, "_reserve_gemini_request", api.real_reserve)
+    monkeypatch.setattr(provider, "_gemini_reserve_slot", lambda: 10_000)
+    assert await api.choose() is None
+    assert not api.requests
+
+    slots = iter([20, 0, 0])
+    monkeypatch.setattr(provider, "_gemini_reserve_slot", lambda: next(slots))
+    api.replies.extend([
+        _gemini_completion("tool_calls", tool_calls=[_signature_call()]),
+        _gemini_completion("stop", '{"sections":["orders"]}'),
+    ])
+    assert await api.choose() == ("orders",)
+    assert len(api.requests) == 2
+    assert api.executed == ["orders"]
+
+    monkeypatch.setattr(provider, "_gemini_reserve_slot", lambda: (_ for _ in ()).throw(RuntimeError("redis down")))
+    api.replies.append(_gemini_completion("tool_calls", tool_calls=[_signature_call()]))
+    api.requests.clear()
+    assert await api.choose() is None
+    assert not api.requests
+
+
+def test_settings_validate_gemini_provider_model():
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    base = {"_env_file": None, "database_url": "postgresql+psycopg://localhost/test",
+            "redis_url": "redis://localhost:6379/0", "secret_key": "test-secret-key-not-for-production"}
+    config = Settings(**base, support_ai_provider="gemini", support_ai_model="gemini-3.1-flash-lite")
+    assert config.support_ai_provider == "gemini"
+    assert config.support_ai_timeout_seconds == 10
+    assert config.support_ai_gemini_max_requests_per_minute == 12
+    with pytest.raises(ValidationError):
+        Settings(**base, support_ai_provider="gemini", support_ai_model="gpt-4o-mini")
+    with pytest.raises(ValidationError):
+        Settings(**base, support_ai_provider="other")
+    with pytest.raises(ValidationError):
+        Settings(**base, support_ai_model="sk-secret")

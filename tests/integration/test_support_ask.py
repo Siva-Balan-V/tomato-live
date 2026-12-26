@@ -373,12 +373,20 @@ def test_support_reports_offer_deadline_without_claiming_assignment(support_clie
     assert facts()[ASSIGNMENT]["offer_status"] == "EXPIRED"
 
 
+@pytest.mark.parametrize("provider_name", ["openai", "gemini"])
 @pytest.mark.parametrize("malformed", [False, True])
-def test_support_api_grounding_with_mocked_provider(support_client, owned_order, monkeypatch, malformed):
+def test_support_api_grounding_with_mocked_provider(support_client, owned_order, monkeypatch, provider_name, malformed):
     from app.modules.support import provider
 
     monkeypatch.setattr(settings, "support_ai_enabled", True)
+    monkeypatch.setattr(settings, "support_ai_provider", provider_name)
+    monkeypatch.setattr(settings, "support_ai_model",
+                        "gemini-3.1-flash-lite" if provider_name == "gemini" else "gpt-4o-mini")
     monkeypatch.setattr(settings, "support_ai_api_key", SecretStr("mock-only-key"))
+    if provider_name == "gemini":
+        async def allow_gemini(deadline, loop):
+            return True
+        monkeypatch.setattr(provider, "_reserve_gemini_request", allow_gemini)
     captured = []
 
     def handler(request):
@@ -387,18 +395,24 @@ def test_support_api_grounding_with_mocked_provider(support_client, owned_order,
         assert [tool["function"]["name"] for tool in payload["tools"]] == [STATUS]
         assert "DO-NOT-SEND-THIS" not in request.content.decode()
         assert str(owned_order.id) not in request.content.decode()
+        role = "model" if provider_name == "gemini" else "assistant"
         if len(captured) == 1:
             finish = "tool_calls"
-            message = {"role": "assistant", "content": None, "tool_calls": [{
-                "id": "call_1", "type": "function", "function": {"name": STATUS, "arguments": "{}"},
-            }]}
+            call = {"id": "call_1", "type": "function", "function": {"name": STATUS, "arguments": "{}"}}
+            if provider_name == "gemini":
+                call["extra_content"] = {"google": {"thought_signature": "mock-signature"}}
+            message = {"role": role, "content": None, "tool_calls": [call]}
         else:
             assert json.loads(payload["messages"][-1]["content"])["status"] == "PLACED"
+            if provider_name == "gemini":
+                assert payload["messages"][2]["tool_calls"][0]["extra_content"] == {
+                    "google": {"thought_signature": "mock-signature"},
+                }
             finish = "stop"
             content = {"sections": [STATUS]}
             if malformed:
                 content["answer"] = "Your order was refunded and delivered."
-            message = {"role": "assistant", "content": json.dumps(content)}
+            message = {"role": role, "content": json.dumps(content)}
         return httpx.Response(200, json={"choices": [{"finish_reason": finish, "message": message}]})
 
     client_type = httpx.AsyncClient
