@@ -1,0 +1,26 @@
+meta {
+  name: Reject Invalid Order Transition
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {"status": "READY"}
+}
+
+tests {
+  test("rejects PLACED to READY without restaurant acceptance", () => {
+    expect(res.getStatus()).to.equal(409);
+    expect(res.getBody().detail).to.equal("Invalid status transition");
+  });
+}

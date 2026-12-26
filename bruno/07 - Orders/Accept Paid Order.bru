@@ -1,0 +1,29 @@
+meta {
+  name: Accept Paid Order
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {"status": "ACCEPTED"}
+}
+
+tests {
+  test("owning restaurant accepts a paid PLACED order", () => {
+    expect(res.getStatus()).to.equal(200);
+    const order = res.getBody();
+    expect(order).to.include({ id: bru.getVar("orderId"), status: "ACCEPTED", payment_status: "SUCCEEDED" });
+    expect(order.accepted_at).to.be.a("string");
+    expect(order.status_history.at(-1)).to.include({ previous_status: "PLACED", new_status: "ACCEPTED" });
+  });
+}

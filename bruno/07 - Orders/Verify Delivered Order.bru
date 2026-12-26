@@ -1,0 +1,27 @@
+meta {
+  name: Verify Delivered Order
+  type: http
+  seq: 17
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test('The owning customer can read the completed paid order', () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody()).to.include({
+      id: bru.getVar('orderId'),
+      customer_id: bru.getVar('customerId'),
+      status: 'DELIVERED',
+      payment_status: 'SUCCEEDED'
+    });
+  });
+}

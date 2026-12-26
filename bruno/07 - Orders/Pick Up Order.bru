@@ -1,0 +1,29 @@
+meta {
+  name: Pick Up Order
+  type: http
+  seq: 12
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+body:json {
+  {"status": "PICKED_UP"}
+}
+
+tests {
+  test("assigned rider picks up the READY order", () => {
+    expect(res.getStatus()).to.equal(200);
+    const order = res.getBody();
+    expect(order).to.include({ id: bru.getVar("orderId"), status: "PICKED_UP" });
+    expect(order.picked_up_at).to.be.a("string");
+    expect(order.status_history.at(-1)).to.include({ previous_status: "READY", new_status: "PICKED_UP" });
+  });
+}

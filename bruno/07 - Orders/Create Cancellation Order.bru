@@ -1,0 +1,41 @@
+meta {
+  name: Create Cancellation Order
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "{{menuItemId}}", "quantity": 1}],
+    "delivery_address": "Bruno cancellation fixture",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  bru.setVar("cancelOrderId", "");
+  req.setHeader("Idempotency-Key", bru.interpolate("cancel-{{$guid}}"));
+}
+
+tests {
+  test("creates an independent unpaid fixture for cancellation", () => {
+    expect(res.getStatus()).to.equal(201);
+    const order = res.getBody();
+    expect(order).to.include({ status: "PLACED", payment_status: "PENDING" });
+    expect(order.id).to.be.a("string").and.not.be.empty;
+    expect(order.id).not.to.equal(bru.getVar("orderId"));
+    bru.setVar("cancelOrderId", order.id);
+  });
+}

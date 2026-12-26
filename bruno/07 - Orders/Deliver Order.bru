@@ -1,0 +1,29 @@
+meta {
+  name: Deliver Order
+  type: http
+  seq: 13
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{riderToken}}
+}
+
+body:json {
+  {"status": "DELIVERED"}
+}
+
+tests {
+  test("assigned rider delivers the picked-up order", () => {
+    expect(res.getStatus()).to.equal(200);
+    const order = res.getBody();
+    expect(order).to.include({ id: bru.getVar("orderId"), status: "DELIVERED" });
+    expect(order.delivered_at).to.be.a("string");
+    expect(order.status_history.at(-1)).to.include({ previous_status: "PICKED_UP", new_status: "DELIVERED" });
+  });
+}

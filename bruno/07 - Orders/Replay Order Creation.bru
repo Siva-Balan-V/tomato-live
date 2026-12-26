@@ -1,0 +1,43 @@
+meta {
+  name: Replay Order Creation
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+headers {
+  Idempotency-Key: {{idempotencyKey}}
+}
+
+body:json {
+  {}
+}
+
+script:pre-request {
+  const body = bru.getVar("orderCreateBody");
+  if (!bru.getVar("orderId") || !bru.getVar("idempotencyKey") || !body) {
+    throw new Error("Run Create Order successfully before replaying its key and payload.");
+  }
+  req.setBody(body, { raw: true });
+}
+
+tests {
+  test("returns the original 201 snapshot, not current state or a second order", () => {
+    expect(res.getStatus()).to.equal(201);
+    const order = res.getBody();
+    expect(order.id).to.equal(bru.getVar("orderId"));
+    expect(order.total).to.equal(Number(bru.getVar("orderTotal")));
+    expect(order.status).to.equal("PLACED");
+    expect(order.payment_status).to.equal("PENDING");
+    expect(order.status_history).to.have.lengthOf(1);
+  });
+}

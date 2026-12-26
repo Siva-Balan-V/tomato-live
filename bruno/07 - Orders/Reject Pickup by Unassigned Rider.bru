@@ -1,0 +1,26 @@
+meta {
+  name: Reject Pickup by Unassigned Rider
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherRiderToken}}
+}
+
+body:json {
+  {"status": "PICKED_UP"}
+}
+
+tests {
+  test("a different rider cannot pick up the READY order", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Rider transitions require dispatch assignment");
+  });
+}

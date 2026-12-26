@@ -1,0 +1,36 @@
+meta {
+  name: Cancel Disposable Order
+  type: http
+  seq: 16
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{cancelOrderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"status": "CANCELLED", "reason": "Bruno cancellation test"}
+}
+
+script:pre-request {
+  const fixture = bru.getVar("cancelOrderId");
+  if (!fixture || fixture === bru.getVar("orderId")) {
+    throw new Error("Run Create Cancellation Order first; never cancel the main workflow order here.");
+  }
+}
+
+tests {
+  test("cancels the customer's unpaid PLACED fixture and records the reason", () => {
+    expect(res.getStatus()).to.equal(200);
+    const order = res.getBody();
+    expect(order).to.include({ id: bru.getVar("cancelOrderId"), status: "CANCELLED", payment_status: "PENDING", cancellation_reason: "Bruno cancellation test" });
+    expect(order.cancelled_at).to.be.a("string");
+    expect(order.status_history.at(-1)).to.include({ previous_status: "PLACED", new_status: "CANCELLED", reason: "Bruno cancellation test" });
+  });
+}

@@ -1,0 +1,26 @@
+meta {
+  name: Reject Cancellation Without Reason
+  type: http
+  seq: 15
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{cancelOrderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"status": "CANCELLED"}
+}
+
+tests {
+  test("requires a nonblank cancellation reason", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.some(error => error.msg.includes("Cancellation reason is required"))).to.equal(true);
+  });
+}

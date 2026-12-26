@@ -1,0 +1,29 @@
+meta {
+  name: Mark Order Ready
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {"status": "READY"}
+}
+
+tests {
+  test("paid ACCEPTED order becomes READY and is eligible for asynchronous dispatch", () => {
+    expect(res.getStatus()).to.equal(200);
+    const order = res.getBody();
+    expect(order).to.include({ id: bru.getVar("orderId"), status: "READY", payment_status: "SUCCEEDED" });
+    expect(order.ready_at).to.be.a("string");
+    expect(order.status_history.at(-1)).to.include({ previous_status: "ACCEPTED", new_status: "READY" });
+  });
+}

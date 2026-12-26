@@ -1,0 +1,25 @@
+meta {
+  name: Get Order as Customer
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test("returns the owning customer's order and original total at any stage", () => {
+    expect(res.getStatus()).to.equal(200);
+    const order = res.getBody();
+    expect(order.id).to.equal(bru.getVar("orderId"));
+    expect(order.customer_id).to.equal(bru.interpolate("{{customerId}}"));
+    expect(order.total).to.equal(Number(bru.getVar("orderTotal")));
+  });
+}

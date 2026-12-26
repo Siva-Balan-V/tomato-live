@@ -1,0 +1,26 @@
+meta {
+  name: Reject Unpaid Order Acceptance
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/orders/{{orderId}}/status
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {"status": "ACCEPTED"}
+}
+
+tests {
+  test("requires confirmed payment before restaurant acceptance", () => {
+    expect(res.getStatus()).to.equal(409);
+    expect(res.getBody().detail).to.equal("Payment not confirmed");
+  });
+}

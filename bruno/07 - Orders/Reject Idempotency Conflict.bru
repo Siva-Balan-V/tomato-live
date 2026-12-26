@@ -1,0 +1,42 @@
+meta {
+  name: Reject Idempotency Conflict
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+headers {
+  Idempotency-Key: {{idempotencyKey}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "{{menuItemId}}", "quantity": 3}],
+    "delivery_address": "Bruno workflow delivery",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  if (!bru.getVar("orderId") || !bru.getVar("idempotencyKey")) {
+    throw new Error("Run Create Order successfully before reusing its key with a different quantity.");
+  }
+}
+
+tests {
+  test("rejects a different quantity with the same customer's key", () => {
+    expect(res.getStatus()).to.equal(409);
+    expect(res.getBody().detail).to.equal("Idempotency key reused with a different request");
+  });
+}

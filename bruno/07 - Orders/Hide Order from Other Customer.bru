@@ -1,0 +1,22 @@
+meta {
+  name: Hide Order from Other Customer
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherCustomerToken}}
+}
+
+tests {
+  test("hides an existing order from a different authenticated customer", () => {
+    expect(res.getStatus()).to.equal(404);
+    expect(res.getBody().detail).to.equal("Order not found");
+  });
+}
