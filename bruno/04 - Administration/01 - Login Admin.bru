@@ -14,6 +14,10 @@ body:json {
   {}
 }
 
+vars:pre-request {
+  baseUrl: http://127.0.0.1:18090
+}
+
 script:pre-request {
   const email = bru.getEnvVar("adminEmail");
   const password = bru.getEnvVar("adminPassword");

@@ -20,6 +20,10 @@ body:json {
   }
 }
 
+vars:pre-request {
+  baseUrl: http://127.0.0.1:18090
+}
+
 tests {
   test("Provisions one actor per role and returns non-cacheable credentials", () => {
     expect(res.getStatus()).to.equal(200);

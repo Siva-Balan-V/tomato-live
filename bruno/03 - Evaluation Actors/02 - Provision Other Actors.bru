@@ -19,6 +19,10 @@ body:json {
   }
 }
 
+vars:pre-request {
+  baseUrl: http://127.0.0.1:18090
+}
+
 tests {
   test("Creates separate actors for ownership checks", () => {
     expect(res.getStatus()).to.equal(200);
