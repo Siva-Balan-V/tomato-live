@@ -1,0 +1,22 @@
+meta {
+  name: Health
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/health
+  body: none
+  auth: none
+}
+
+vars:pre-request {
+  baseUrl: http://127.0.0.1:18090
+}
+
+tests {
+  test('Process is healthy', () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().status).to.equal('ok');
+  });
+}

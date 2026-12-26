@@ -1,0 +1,19 @@
+meta {
+  name: Readiness
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/ready
+  body: none
+  auth: none
+}
+
+tests {
+  test('PostgreSQL and Redis are ready', () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().status).to.equal('ready');
+    expect(res.getBody().services).to.include({postgresql: 'healthy', redis: 'healthy'});
+  });
+}

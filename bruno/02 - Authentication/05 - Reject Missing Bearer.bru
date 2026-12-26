@@ -1,0 +1,17 @@
+meta {
+  name: Reject Missing Bearer
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/auth/me
+  body: none
+  auth: none
+}
+
+tests {
+  test("Rejects an unauthenticated profile request", () => {
+    expect(res.getStatus()).to.equal(401);
+  });
+}

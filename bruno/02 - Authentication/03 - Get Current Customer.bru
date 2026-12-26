@@ -1,0 +1,26 @@
+meta {
+  name: Get Current Customer
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/auth/me
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test("Returns the authenticated customer's identity", () => {
+    expect(res.getStatus()).to.equal(200);
+    const { user } = res.getBody();
+    expect(user.id).to.equal(bru.getVar("customerId"));
+    expect(user.role).to.equal("customer");
+    expect(user.is_active).to.equal(true);
+    expect(user).not.to.have.any.keys("password", "password_hash");
+  });
+}
