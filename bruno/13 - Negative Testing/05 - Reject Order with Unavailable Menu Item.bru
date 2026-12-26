@@ -1,0 +1,39 @@
+meta {
+  name: Reject Order with Unavailable Menu Item
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "{{unavailableMenuItemId}}", "quantity": 1}],
+    "delivery_address": "Bruno negative test delivery",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  if (!bru.getVar("unavailableMenuItemId") || bru.getVar("unavailableMenuRestaurantId") !== bru.interpolate("{{restaurantId}}")) {
+    throw new Error("Run Create Unavailable Menu Fixture for the selected checkout restaurant first.");
+  }
+  req.setHeader("Idempotency-Key", bru.interpolate("negative-unavailable-{{$guid}}"));
+}
+
+tests {
+  test("rejects an order for an active but unavailable item", () => {
+    expect(res.getStatus()).to.equal(409);
+    expect(res.getBody().detail).to.equal("Menu item unavailable");
+  });
+}

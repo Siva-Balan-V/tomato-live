@@ -1,0 +1,36 @@
+meta {
+  name: Reject Order with Malformed Menu Item ID
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "not-a-uuid", "quantity": 1}],
+    "delivery_address": "Bruno negative test delivery",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  req.setHeader("Idempotency-Key", bru.interpolate("negative-malformed-item-{{$guid}}"));
+}
+
+tests {
+  test("validates the line item's menu_item_id as a UUID", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.some(error => error.loc.join(".") === "body.items.0.menu_item_id")).to.equal(true);
+  });
+}

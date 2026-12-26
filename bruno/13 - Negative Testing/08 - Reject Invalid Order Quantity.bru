@@ -1,0 +1,36 @@
+meta {
+  name: Reject Invalid Order Quantity
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "{{menuItemId}}", "quantity": 21}],
+    "delivery_address": "Bruno negative test delivery",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  req.setHeader("Idempotency-Key", bru.interpolate("negative-quantity-{{$guid}}"));
+}
+
+tests {
+  test("rejects a line quantity above 20", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.some(error => error.loc.join(".") === "body.items.0.quantity")).to.equal(true);
+  });
+}

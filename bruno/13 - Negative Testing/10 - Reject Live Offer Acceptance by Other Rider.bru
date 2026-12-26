@@ -1,0 +1,33 @@
+meta {
+  name: Reject Live Offer Acceptance by Other Rider
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/riders/{{riderId}}/offers/{{offerId}}/accept
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherRiderToken}}
+}
+
+script:pre-request {
+  const otherToken = bru.getVar("otherRiderToken");
+  if (!otherToken || otherToken === bru.getVar("riderToken")) {
+    throw new Error("Provision a distinct other rider first.");
+  }
+  const expiresAt = Date.parse(bru.getVar("offerExpiresAt"));
+  if (!bru.getVar("offerId") || bru.getVar("assignmentId") || !Number.isFinite(expiresAt) || Date.now() >= expiresAt) {
+    throw new Error("Capture a live offer with List Rider Offers and run this before the owning rider accepts it.");
+  }
+}
+
+tests {
+  test("rejects the other rider on the intended rider's offer route", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Not authorized to access these offers");
+  });
+}

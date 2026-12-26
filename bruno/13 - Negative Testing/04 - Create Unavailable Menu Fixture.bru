@@ -1,0 +1,45 @@
+meta {
+  name: Create Unavailable Menu Fixture
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}/menu
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {
+    "name": "Bruno Unavailable Meal",
+    "description": "Separate disposable fixture for unavailable-item rejection",
+    "price": "9.99",
+    "is_available": false
+  }
+}
+
+script:pre-request {
+  bru.setVar("unavailableMenuItemId", "");
+  bru.setVar("unavailableMenuRestaurantId", "");
+}
+
+tests {
+  test("creates an active but unavailable item without replacing the orderable item", () => {
+    expect(res.getStatus()).to.equal(201);
+    const item = res.getBody();
+    expect(item).to.include({
+      restaurant_id: bru.interpolate("{{restaurantId}}"),
+      is_active: true,
+      is_available: false
+    });
+    expect(item.id).to.be.a("string").and.not.be.empty;
+    expect(item.id).not.to.equal(bru.getVar("menuItemId"));
+    bru.setVar("unavailableMenuItemId", item.id);
+    bru.setVar("unavailableMenuRestaurantId", item.restaurant_id);
+  });
+}

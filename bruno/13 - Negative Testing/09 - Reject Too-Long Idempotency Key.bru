@@ -1,0 +1,39 @@
+meta {
+  name: Reject Too-Long Idempotency Key
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "{{menuItemId}}", "quantity": 1}],
+    "delivery_address": "Bruno negative test delivery",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  const key = bru.interpolate("negative-{{$guid}}").padEnd(129, "a");
+  req.setHeader("Idempotency-Key", key);
+}
+
+tests {
+  test("rejects an otherwise valid 129-character Idempotency-Key", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.some(error =>
+      error.loc.join(".").toLowerCase() === "header.idempotency-key" && error.type === "string_too_long"
+    )).to.equal(true);
+  });
+}

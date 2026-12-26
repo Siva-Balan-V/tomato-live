@@ -1,0 +1,36 @@
+meta {
+  name: Reject Order with Unknown Menu Item
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/orders
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {
+    "restaurant_id": "{{restaurantId}}",
+    "items": [{"menu_item_id": "{{$guid}}", "quantity": 1}],
+    "delivery_address": "Bruno negative test delivery",
+    "delivery_latitude": {{deliveryLat}},
+    "delivery_longitude": {{deliveryLng}}
+  }
+}
+
+script:pre-request {
+  req.setHeader("Idempotency-Key", bru.interpolate("negative-unknown-item-{{$guid}}"));
+}
+
+tests {
+  test("rejects a valid UUID that does not identify a menu item", () => {
+    expect(res.getStatus()).to.equal(404);
+    expect(res.getBody().detail).to.equal("Menu item not found");
+  });
+}

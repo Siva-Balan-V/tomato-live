@@ -1,0 +1,34 @@
+meta {
+  name: Accept Valid Restaurant Longitude Above 90
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/admin/restaurants
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+body:json {
+  {
+    "full_name": "Bruno Coordinate Test Owner",
+    "email": "bruno-coordinate-{{$guid}}@example.com",
+    "password": "{{$guid}}",
+    "name": "Bruno Coordinate Test Kitchen",
+    "address": "Disposable test pickup",
+    "latitude": 11.0168,
+    "longitude": 120.125
+  }
+}
+
+tests {
+  test("provisions a separate restaurant with longitude in (90, 180]", () => {
+    expect(res.getStatus()).to.equal(201);
+    expect(res.getBody()).to.include({ latitude: 11.0168, longitude: 120.125 });
+  });
+}

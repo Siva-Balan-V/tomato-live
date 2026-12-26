@@ -1,0 +1,34 @@
+meta {
+  name: Reject Invalid Restaurant Latitude
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/admin/restaurants
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+body:json {
+  {
+    "full_name": "Bruno Coordinate Test Owner",
+    "email": "bruno-coordinate-{{$guid}}@example.com",
+    "password": "{{$guid}}",
+    "name": "Bruno Coordinate Test Kitchen",
+    "address": "Disposable test pickup",
+    "latitude": 91,
+    "longitude": 120.125
+  }
+}
+
+tests {
+  test("rejects latitude above 90 while longitude is valid", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.map(error => error.loc.join("."))).to.deep.equal(["body.latitude"]);
+  });
+}
