@@ -17,7 +17,7 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby lookup, simulator, unit + real PostgreSQL/Redis integration tests.
 - **M6 (complete):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
 - **M7 (complete):** Customer-only SSE order tracking, fresh assigned-rider location, and estimated delivery time. No new database migration. Full Docker image regression: 233 passed, no skips.
-- **M8 (implementation complete):** Owner-only order support, evidence-based delay classification, deterministic fallback, and optional OpenAI tool calling. Docker regression: 340 passed; live-provider verification pending. No new database migration.
+- **M8 (implementation complete):** Owner-only order support, evidence-based delay classification, deterministic fallback, and optional OpenAI/Gemini tool calling. Docker regression: 340 passed; live-provider verification pending. No new database migration.
 - **M9 (local verification complete):** Gated evaluator actors, black-box suite, 200-order simulation, recovery drills and CI. Official evaluator and live-provider acceptance are pending.
 
 ## Architecture
@@ -602,13 +602,15 @@ The script creates fixtures, signs a mock payment, waits for a real dispatch off
 
 Use `POST /api/support/ask` with the owning customer's bearer token and a JSON body containing `order_id` and `question`. Ask about order status, pickup, rider assignment, payment, ETA, milestones, or delays. See the [support API contract](docs/api-contracts.md#13-order-support-m8) for request and response examples.
 
-The endpoint works without an AI key. To opt in to billed provider calls, set `SUPPORT_AI_ENABLED=true`, `SUPPORT_AI_PROVIDER=openai`, `SUPPORT_AI_MODEL=gpt-4o-mini`, and a separately authorized `SUPPORT_AI_API_KEY` in the application's environment. Do not use a ChatGPT subscription or development-tool login credential. `SUPPORT_AI_TIMEOUT_SECONDS` defaults to 5 seconds. Without a usable provider, the response reports `source: fallback`. M9 must verify the live provider before final challenge acceptance, with a separate application key and explicit authorization to spend.
+The endpoint works without an AI key. R2.5.4 targets the Gemini free tier through its OpenAI-compatible Chat Completions endpoint: `SUPPORT_AI_ENABLED=false`, `SUPPORT_AI_PROVIDER=gemini`, `SUPPORT_AI_MODEL=gemini-3.1-flash-lite`, `SUPPORT_AI_TIMEOUT_SECONDS=10`, and `SUPPORT_AI_GEMINI_MAX_REQUESTS_PER_MINUTE=12` (shared Redis sliding-window limit; observed free tier 15 RPM / 250,000 TPM, daily quota unconfirmed). To keep the OpenAI adapter, set `SUPPORT_AI_PROVIDER=openai` and `SUPPORT_AI_MODEL=gpt-4o-mini`. Opt in only with a separately authorized `SUPPORT_AI_API_KEY`; never use a ChatGPT subscription or development-tool login credential. Gemini tool-call metadata (`extra_content.google.thought_signature`) is preserved exactly when returned and never fabricated. Without a usable provider, the response reports `source: fallback`. Live-provider acceptance still requires explicit authorization.
 
-Run the M8 evaluation against configured PostgreSQL and Redis:
+Run the support evaluation against configured PostgreSQL and Redis:
 
 ```bash
-pytest -q tests/unit/test_support_delay.py tests/unit/test_support_provider.py tests/integration/test_support_ask.py
+.venv/bin/python -m pytest -q tests/unit/test_support_delay.py tests/unit/test_support_provider.py tests/integration/test_support_ask.py
 ```
+
+`scripts/eval_live_ai.py` is bounded and synthetic: `--check-fixtures` calls no provider; `--smoke --acknowledge-live-calls` calls at most one case and three outbound provider requests; `--acknowledge-paid-calls` caps six cases at 18 outbound provider requests with pacing. Do not run live phases without explicit authorization.
 
 These evaluations stub provider HTTP traffic and use real PostgreSQL and Redis for the support endpoint. See [delay rules and limits](docs/architecture.md#84-customer-support-m8).
 
