@@ -1,0 +1,22 @@
+meta {
+  name: Webhook - Tampered Body
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/payments/webhook
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+tests {
+  test('Changing even JSON whitespace after signing is rejected', () => {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.getBody().detail).to.equal('Invalid or expired webhook signature');
+  });
+}

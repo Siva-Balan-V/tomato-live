@@ -1,0 +1,22 @@
+meta {
+  name: Webhook - Amount Mismatch
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/payments/webhook
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+tests {
+  test('A valid signature does not authorize the wrong amount', () => {
+    expect(res.getStatus()).to.equal(409);
+    expect(res.getBody().detail).to.equal('Payment amount does not match order total');
+  });
+}

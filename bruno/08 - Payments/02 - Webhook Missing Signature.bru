@@ -1,0 +1,22 @@
+meta {
+  name: Webhook - Missing Signature
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/payments/webhook
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+tests {
+  test('Unsigned webhook is rejected', () => {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.getBody().detail).to.equal('Invalid or expired webhook signature');
+  });
+}

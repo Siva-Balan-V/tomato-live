@@ -1,0 +1,22 @@
+meta {
+  name: Webhook - Confirm Payment
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/payments/webhook
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+tests {
+  test('Fresh event confirms the unpaid order', () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().status).to.equal('processed');
+  });
+}

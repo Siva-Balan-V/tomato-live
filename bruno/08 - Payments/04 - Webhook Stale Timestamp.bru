@@ -1,0 +1,22 @@
+meta {
+  name: Webhook - Stale Timestamp
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/payments/webhook
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+tests {
+  test('Correct HMAC with a stale timestamp is rejected', () => {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.getBody().detail).to.equal('Invalid or expired webhook signature');
+  });
+}

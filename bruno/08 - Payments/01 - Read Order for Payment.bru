@@ -1,0 +1,40 @@
+meta {
+  name: Read Order for Payment
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+script:pre-request {
+  bru.deleteVar('paymentOrder');
+}
+
+script:post-response {
+  const order = res.getBody();
+  const orderId = bru.getVar('orderId');
+  if (res.getStatus() === 200 && order?.id === orderId &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(orderId) &&
+      typeof order.total === 'number' && Number.isFinite(order.total) && order.total > 0) {
+    const { v4: uuid } = require('uuid');
+    bru.setVar('paymentOrder', { id: orderId, total: order.total.toFixed(2) });
+    bru.setVar('paymentEventId', `evt_${uuid()}`);
+  }
+}
+
+tests {
+  test('Order lookup captured the authoritative total', () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(bru.getVar('paymentOrder')?.id).to.equal(bru.getVar('orderId'));
+    expect(bru.getVar('paymentOrder')?.total).to.match(/^\d{1,10}\.\d{2}$/);
+    expect(bru.getVar('paymentEventId')).to.match(/^evt_/);
+  });
+}

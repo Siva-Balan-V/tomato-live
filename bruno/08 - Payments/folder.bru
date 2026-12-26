@@ -1,0 +1,65 @@
+meta {
+  name: 08 - Payments
+  seq: 8
+}
+
+script:pre-request {
+  if (req.getMethod().toUpperCase() === 'POST') {
+    const scenarios = {
+      'Webhook - Missing Signature': 'missing',
+      'Webhook - Tampered Body': 'tampered',
+      'Webhook - Stale Timestamp': 'stale',
+      'Webhook - Amount Mismatch': 'mismatch',
+      'Webhook - Confirm Payment': 'confirm',
+      'Webhook - Replay Payment': 'replay',
+      'Webhook - Unknown Order': 'unknown'
+    };
+    const scenario = scenarios[req.getName()];
+    if (!scenario) throw new Error('Unrecognized payment webhook request');
+
+    const orderId = bru.getVar('orderId');
+    const order = bru.getVar('paymentOrder');
+    if (!order || order.id !== orderId) {
+      throw new Error('Run Read Order for Payment for the current orderId first');
+    }
+    const amount = order.total;
+    if (typeof amount !== 'string' || !/^\d{1,10}\.\d{2}$/.test(amount) || amount === '0.00') {
+      throw new Error('Expected a positive order total in currency units');
+    }
+
+    const eventId = bru.getVar('paymentEventId');
+    if (typeof eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(eventId)) {
+      throw new Error('Run Read Order for Payment to initialize paymentEventId');
+    }
+    const wireAmount = scenario === 'mismatch' ? (amount === '0.01' ? '0.02' : '0.01') : amount;
+    const wireEventId = scenario === 'unknown' ? 'unknown-' + eventId : eventId;
+    const wireOrderId = scenario === 'unknown' ? bru.getEnvVar('missingOrderId') : orderId;
+    if (scenario === 'unknown' && (typeof wireOrderId !== 'string' ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(wireOrderId) ||
+        wireOrderId.toLowerCase() === orderId.toLowerCase())) {
+      throw new Error('Set missingOrderId to a UUID distinct from the current order and verified absent');
+    }
+    const raw = `{"id":${JSON.stringify(wireEventId)},"type":"payment.succeeded","data":{"order_id":${JSON.stringify(wireOrderId)},"amount":${wireAmount}}}`;
+
+    req.deleteHeader('Authorization');
+    req.setMaxRedirects(0);
+    if (scenario === 'missing') {
+      req.deleteHeader('X-Signature');
+    } else {
+      const secret = bru.getEnvVar('paymentWebhookSecret');
+      if (typeof secret !== 'string' || !secret.trim() || secret.includes('{{')) {
+        throw new Error('Set paymentWebhookSecret privately in the selected Bruno environment');
+      }
+      const { HmacSHA256 } = require('crypto-js');
+      const t = Math.floor(Date.now() / 1000) - (scenario === 'stale' ? 86400 : 0);
+      const digest = HmacSHA256(`${t}.${raw}`, secret).toString();
+      const signature = `t=${t},v1=${digest}`;
+      bru.setVar('webhookTimestamp', t);
+      bru.setVar('webhookSignature', signature);
+      req.headerList.upsert('X-Signature', signature);
+    }
+    // A Buffer bypasses JSON serialization and interpolation. Only the tamper case changes the signed bytes.
+    const wireBody = scenario === 'tampered' ? ' ' + raw : raw;
+    req.setBody(Buffer.from(wireBody, 'utf8'), { raw: true });
+  }
+}
