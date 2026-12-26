@@ -1,0 +1,38 @@
+meta {
+  name: Fallback - Live ETA
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the ETA?"}
+}
+
+tests {
+  test("200: fresh rider location yields a positive integer ETA without coordinates", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("Estimated time remaining:");
+    const expected = ["get_tracking_snapshot", "get_order_status"];
+    expect(tools_used).to.have.members(expected);
+    expect(facts).to.have.all.keys(expected);
+    expect(facts.get_order_status.status).to.equal("READY");
+    const tracking = facts.get_tracking_snapshot;
+    expect(tracking).to.include({ location_state: "live", rider_online: true });
+    expect(Number.isInteger(tracking.eta_seconds)).to.equal(true);
+    expect(tracking.eta_seconds).to.be.greaterThan(0);
+    expect(tracking).not.to.have.any.keys("lat", "lng");
+  });
+}

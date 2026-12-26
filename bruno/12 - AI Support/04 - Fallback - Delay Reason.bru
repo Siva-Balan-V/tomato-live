@@ -1,0 +1,34 @@
+meta {
+  name: Fallback - Delay Reason
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"Why is my order delayed?"}
+}
+
+tests {
+  test("200: aged pending payment is classified as PAYMENT_DELAY", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("waiting threshold");
+    const expected = ["classify_delay_reason", "get_order_status"];
+    expect(tools_used).to.have.members(expected);
+    expect(facts).to.have.all.keys(expected);
+    expect(facts.classify_delay_reason.classification).to.equal("PAYMENT_DELAY");
+    expect(facts.get_order_status.status).to.equal("PLACED");
+  });
+}

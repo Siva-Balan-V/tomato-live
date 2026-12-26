@@ -1,0 +1,54 @@
+meta {
+  name: Live Gemini - Order Status Smoke
+  type: http
+  seq: 20
+}
+
+post {
+  url: about:blank
+  body: json
+  auth: none
+}
+
+body:json {
+  {}
+}
+
+script:pre-request {
+  const optIn = bru.getVar("allowLiveGemini") ?? bru.getEnvVar("allowLiveGemini") ?? false;
+  if (optIn !== true && optIn !== "true") {
+    if (req.getExecutionMode() === "runner") {
+      bru.runner.skipRequest();
+    } else {
+      throw new Error("Live Gemini smoke blocked: explicitly set allowLiveGemini=true to authorize it.");
+    }
+  } else {
+    const baseUrl = bru.interpolate("{{baseUrl}}").replace(/\/+$/, "");
+    const token = bru.interpolate("{{customerToken}}");
+    const orderId = bru.interpolate("{{orderId}}");
+    if (!/^https?:\/\/[^\s{}]+$/.test(baseUrl) || !token || token.includes("{") ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(orderId)) {
+      throw new Error("Live Gemini smoke requires baseUrl, customerToken, and a synthetic orderId UUID.");
+    }
+    req.setMaxRedirects(0);
+    req.setTimeout(15000);
+    req.setHeader("Authorization", `Bearer ${token}`);
+    req.setHeader("Content-Type", "application/json");
+    req.setBody({ order_id: orderId, question: "What is the status of my order?" });
+    // Install the network URL only after the opt-in and fixture checks.
+    req.setUrl(`${baseUrl}/api/support/ask`);
+  }
+}
+
+tests {
+  test("200: Gemini must select the grounded status tool, not silently fall back", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source, "Check server Gemini enablement and provider health if this is fallback").to.equal("llm_tool_calling");
+    expect(answer).to.include("Your order was placed");
+    expect(tools_used).to.deep.equal(["get_order_status"]);
+    expect(facts).to.have.all.keys("get_order_status");
+    expect(facts.get_order_status.status).to.equal("PLACED");
+  });
+}

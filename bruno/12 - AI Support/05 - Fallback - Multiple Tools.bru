@@ -1,0 +1,38 @@
+meta {
+  name: Fallback - Multiple Tools
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is my order status, payment status, and ETA?"}
+}
+
+tests {
+  test("200: status, payment and ETA are grounded together", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("Payment was confirmed");
+    const expected = ["get_order_status", "get_payment_status", "get_tracking_snapshot"];
+    expect(tools_used).to.have.members(expected);
+    expect(facts).to.have.all.keys(expected);
+    expect(facts.get_order_status.status).to.equal("READY");
+    expect(facts.get_payment_status.payment_status).to.equal("SUCCEEDED");
+    const { location_state, eta_seconds } = facts.get_tracking_snapshot;
+    expect(location_state).to.equal("live");
+    expect(Number.isInteger(eta_seconds)).to.equal(true);
+    expect(eta_seconds).to.be.greaterThan(0);
+  });
+}

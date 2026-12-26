@@ -1,0 +1,32 @@
+meta {
+  name: Fallback - Rider Assignment
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"Has a rider been assigned?"}
+}
+
+tests {
+  test("200: an active assignment is grounded in the owned order", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("A rider has been assigned");
+    expect(tools_used).to.deep.equal(["get_assignment_status"]);
+    expect(facts).to.have.all.keys("get_assignment_status");
+    expect(facts.get_assignment_status).to.include({ assigned: true, assignment_status: "ACTIVE" });
+  });
+}

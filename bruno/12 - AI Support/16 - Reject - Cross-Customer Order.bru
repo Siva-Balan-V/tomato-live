@@ -1,0 +1,26 @@
+meta {
+  name: Reject - Cross-Customer Order
+  type: http
+  seq: 16
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherCustomerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the status of my order?"}
+}
+
+tests {
+  test("404: an existing foreign order is indistinguishable from a missing order", () => {
+    expect(res.status).to.equal(404);
+    expect(res.body).to.deep.equal({ detail: "Order not found" });
+  });
+}

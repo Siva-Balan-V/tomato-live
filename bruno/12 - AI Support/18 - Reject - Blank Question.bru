@@ -1,0 +1,29 @@
+meta {
+  name: Reject - Blank Question
+  type: http
+  seq: 18
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"   "}
+}
+
+tests {
+  test("422: the trimmed question must be nonblank", () => {
+    expect(res.status).to.equal(422);
+    expect(res.body).not.to.have.property("facts");
+    expect(res.body.detail).to.be.an("array").with.lengthOf(1);
+    expect(res.body.detail[0].loc).to.deep.equal(["body", "question"]);
+    expect(res.body.detail[0].type).to.equal("string_too_short");
+  });
+}

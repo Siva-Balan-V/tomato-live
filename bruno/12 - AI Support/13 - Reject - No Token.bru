@@ -1,0 +1,22 @@
+meta {
+  name: Reject - No Token
+  type: http
+  seq: 13
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: none
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the status of my order?"}
+}
+
+tests {
+  test("401: no authorization means no support facts", () => {
+    expect(res.status).to.equal(401);
+    expect(res.body).to.deep.equal({ detail: "Not authenticated" });
+  });
+}

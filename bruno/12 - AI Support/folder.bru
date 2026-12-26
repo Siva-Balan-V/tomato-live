@@ -1,0 +1,41 @@
+meta {
+  name: 12 - AI Support
+  seq: 12
+}
+
+docs {
+  # Task 11: AI Support
+
+  These requests only read existing fixtures via `POST /api/support/ask`. Set `baseUrl` (for example `http://127.0.0.1:18090`, without a trailing slash), `customerToken` (active owning customer's bearer token), and `orderId` (UUID in the specified state) in the active Bruno environment or runtime. Do not commit tokens. Run requests individually or in fixture-compatible groups; they do not advance order state.
+
+  Keep `SUPPORT_AI_ENABLED=false` on the API for all fallback checks. The API has no per-request provider toggle. Do not point the fallback suite at a live-enabled API, even with `allowLiveGemini` unset.
+
+  | Request | Expected HTTP status | Fixture |
+  | --- | --- | --- |
+  | Fallback - Order Status | 200 | Owner's PLACED order |
+  | Fallback - Rider Assignment | 200 | Owner's order with an ACTIVE rider assignment |
+  | Fallback - Live ETA | 200 | READY order, ACTIVE rider with a fresh heartbeat away from pickup so ETA is positive |
+  | Fallback - Delay Reason | 200 | PLACED, PENDING, no assignment, past `SUPPORT_PAYMENT_DELAY_SECONDS` (default 300) |
+  | Fallback - Multiple Tools | 200 | Same as Live ETA, payment SUCCEEDED |
+  | Fallback - Missing Facts | 200 | PLACED, PENDING, no assignment |
+  | Fallback - Payment Pending | 200 | Unpaid order with PENDING payment |
+  | Fallback - Payment Confirmed | 200 | Order with SUCCEEDED payment |
+  | Fallback - Delivered Tracking | 200 | DELIVERED order |
+  | Fallback - Order Timeline | 200 | DELIVERED order with PICKED_UP and DELIVERED history |
+  | Fallback - Unsupported Question | 200 | Any owned order |
+  | Fallback - Prompt Injection | 200 | Owner's PLACED order |
+  | Reject - No Token | 401 | Valid UUID for `orderId`; no auth sent |
+  | Reject - Invalid Token | 401 | Valid UUID for `orderId`; literal malformed bearer token |
+  | Reject - Non-Customer | 403 | Valid UUID and `restaurantOwnerToken` from an active restaurant owner |
+  | Reject - Cross-Customer Order | 404 | Existing `orderId`, `otherCustomerToken` from a different active customer |
+  | Reject - Missing Order | 404 | `otherCustomerToken` and `missingOrderId` (valid UUID verified absent); same response as cross-customer |
+  | Reject - Blank Question | 422 | Active `customerToken` and valid `orderId`; question has only spaces |
+  | Reject - Invalid Order ID | 422 | Active `customerToken`; literal malformed UUID |
+  | Live Gemini - Order Status Smoke | 200 | Synthetic PLACED order and explicit live authorization; see below |
+
+  ## Live Gemini
+
+  `allowLiveGemini` defaults to false (unset also means false). Set it to `true` in Bruno runtime or the selected environment only for an authorized standalone smoke. The request remains inert without opt-in. Before running, enable the server separately with `SUPPORT_AI_ENABLED=true`, `SUPPORT_AI_PROVIDER=gemini`, a supported `SUPPORT_AI_MODEL` (e.g. `gemini-3.1-flash-lite`), and a separately authorized `SUPPORT_AI_API_KEY`. For `compose.eval.yml`, set the corresponding `EVAL_SUPPORT_AI_*` variables and apply them to the API container. The ordinary `docker-compose.yml` pins AI off; use the isolated evaluator for live checks. Do not put the provider key in Bruno.
+
+  A live pass requires `source: llm_tool_calling`, not `fallback`. The HTTP contract does not expose provider identity or the in-process completion trace, so the server configuration establishes Gemini and the Bruno request checks only the observable contract. Use a disposable fixture, avoid repeated sends, and clear the opt-in and disable the provider when finished.
+}

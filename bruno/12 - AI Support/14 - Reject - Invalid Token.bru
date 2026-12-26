@@ -1,0 +1,26 @@
+meta {
+  name: Reject - Invalid Token
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: not-a-jwt
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the status of my order?"}
+}
+
+tests {
+  test("401: malformed bearer token means no support facts", () => {
+    expect(res.status).to.equal(401);
+    expect(res.body).to.deep.equal({ detail: "Invalid or expired token" });
+  });
+}

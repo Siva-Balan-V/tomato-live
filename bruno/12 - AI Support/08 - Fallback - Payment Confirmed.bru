@@ -1,0 +1,33 @@
+meta {
+  name: Fallback - Payment Confirmed
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is my payment status?"}
+}
+
+tests {
+  test("200: confirmed payment has a recorded payment timestamp", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("Payment was confirmed.");
+    expect(tools_used).to.deep.equal(["get_payment_status"]);
+    expect(facts).to.have.all.keys("get_payment_status");
+    expect(facts.get_payment_status.payment_status).to.equal("SUCCEEDED");
+    expect(facts.get_payment_status.paid_at).to.be.a("string").and.not.be.empty;
+  });
+}

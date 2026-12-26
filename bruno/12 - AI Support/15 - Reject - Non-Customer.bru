@@ -1,0 +1,26 @@
+meta {
+  name: Reject - Non-Customer
+  type: http
+  seq: 15
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the status of my order?"}
+}
+
+tests {
+  test("403: authenticated non-customer cannot use support", () => {
+    expect(res.status).to.equal(403);
+    expect(res.body).to.deep.equal({ detail: "Only customers may use order support" });
+  });
+}

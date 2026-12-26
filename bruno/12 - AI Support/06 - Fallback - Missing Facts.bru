@@ -1,0 +1,35 @@
+meta {
+  name: Fallback - Missing Facts
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the ETA? Has a rider been assigned?"}
+}
+
+tests {
+  test("200: no rider assignment or ETA is invented", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("An arrival estimate is not currently available.");
+    const expected = ["get_tracking_snapshot", "get_assignment_status", "get_order_status"];
+    expect(tools_used).to.have.members(expected);
+    expect(facts).to.have.all.keys(expected);
+    expect(facts.get_order_status.status).to.equal("PLACED");
+    expect(facts.get_tracking_snapshot).to.include({ location_state: "unassigned", rider_online: null, eta_seconds: null });
+    expect(facts.get_assignment_status).to.include({ assigned: false, assignment_status: null });
+  });
+}

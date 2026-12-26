@@ -1,0 +1,35 @@
+meta {
+  name: Fallback - Order Timeline
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"Show my order timeline and order history."}
+}
+
+tests {
+  test("200: timeline proves pickup and delivery without private history fields", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("Recorded milestones:");
+    expect(tools_used).to.deep.equal(["get_order_timeline"]);
+    expect(facts).to.have.all.keys("get_order_timeline");
+    const { events } = facts.get_order_timeline;
+    expect(events).to.be.an("array").with.length.at.most(12);
+    expect(events.map((event) => event.status)).to.include.members(["PICKED_UP", "DELIVERED"]);
+    events.forEach((event) => expect(event).to.have.all.keys("status", "at"));
+  });
+}

@@ -1,0 +1,26 @@
+meta {
+  name: Reject - Missing Order
+  type: http
+  seq: 17
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{otherCustomerToken}}
+}
+
+body:json {
+  {"order_id":"{{missingOrderId}}","question":"What is the status of my order?"}
+}
+
+tests {
+  test("404: a missing order has the same error as a foreign order", () => {
+    expect(res.status).to.equal(404);
+    expect(res.body).to.deep.equal({ detail: "Order not found" });
+  });
+}

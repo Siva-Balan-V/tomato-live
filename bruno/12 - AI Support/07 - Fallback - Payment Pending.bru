@@ -1,0 +1,32 @@
+meta {
+  name: Fallback - Payment Pending
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is my payment status?"}
+}
+
+tests {
+  test("200: pending payment is not represented as confirmed", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("Payment is pending.");
+    expect(tools_used).to.deep.equal(["get_payment_status"]);
+    expect(facts).to.have.all.keys("get_payment_status");
+    expect(facts.get_payment_status).to.include({ payment_status: "PENDING", paid_at: null });
+  });
+}

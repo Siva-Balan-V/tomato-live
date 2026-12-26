@@ -1,0 +1,32 @@
+meta {
+  name: Fallback - Unsupported Question
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{baseUrl}}/api/support/ask
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  {"order_id":"{{orderId}}","question":"What is the capital of France?"}
+}
+
+tests {
+  test("200: out-of-scope question gets a scope reminder and no facts", () => {
+    expect(res.status).to.equal(200);
+    const { order_id, source, answer, tools_used, facts } = res.body;
+    expect(order_id).to.equal(bru.interpolate("{{orderId}}").toLowerCase());
+    expect(source).to.equal("fallback");
+    expect(answer).to.include("I can help with this order's status");
+    expect(answer.toLowerCase()).not.to.include("paris");
+    expect(tools_used).to.deep.equal([]);
+    expect(facts).to.deep.equal({});
+  });
+}
