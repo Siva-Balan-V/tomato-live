@@ -1,0 +1,35 @@
+meta {
+  name: Track as Another Customer
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}/track
+  body: none
+  auth: bearer
+}
+
+headers {
+  Accept: application/json
+}
+
+auth:bearer {
+  token: {{otherCustomerToken}}
+}
+
+script:pre-request {
+  const other = bru.getVar('otherCustomerToken');
+  if (!other || other === bru.getVar('customerToken')) {
+    throw new Error('Set otherCustomerToken from a different active customer login');
+  }
+  req.setTimeout(5000);
+}
+
+tests {
+  test('A different customer cannot distinguish an existing order from a missing one', () => {
+    expect(res.getStatus()).to.equal(404);
+    expect(res.getHeader('content-type')).to.include('application/json');
+    expect(res.getBody().detail).to.equal('Order not found');
+  });
+}

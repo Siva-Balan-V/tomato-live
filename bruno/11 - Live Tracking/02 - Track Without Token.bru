@@ -1,0 +1,27 @@
+meta {
+  name: Track Without Token
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}/track
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+script:pre-request {
+  req.deleteHeader('Authorization');
+}
+
+tests {
+  test('Tracking without a token returns JSON 401', () => {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.getHeader('content-type')).to.include('application/json');
+    expect(res.getBody().detail).to.equal('Not authenticated');
+  });
+}

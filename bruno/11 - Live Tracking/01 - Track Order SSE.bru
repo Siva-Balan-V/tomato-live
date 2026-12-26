@@ -1,0 +1,28 @@
+meta {
+  name: Track Order SSE
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}/track
+  body: none
+  auth: bearer
+}
+
+headers {
+  Accept: text/event-stream
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+script:pre-request {
+  const mode = req.getExecutionMode();
+  if (mode === 'cli' || mode === 'runner') bru.runner.skipRequest();
+}
+
+docs {
+  Send individually in Bruno Desktop as the order's owning customer. Watch `event: tracking` frames while updating the order and rider in other tabs. Cancel to disconnect. Collection Runner and CLI skip SSE requests.
+}

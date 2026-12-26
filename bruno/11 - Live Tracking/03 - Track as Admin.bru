@@ -1,0 +1,27 @@
+meta {
+  name: Track as Admin
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/orders/{{orderId}}/track
+  body: none
+  auth: bearer
+}
+
+headers {
+  Accept: application/json
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+tests {
+  test('Even an active admin cannot track the order', () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getHeader('content-type')).to.include('application/json');
+    expect(res.getBody().detail).to.equal('Only customers may track orders');
+  });
+}
