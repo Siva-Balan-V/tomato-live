@@ -1,0 +1,33 @@
+meta {
+  name: Get Checkout Restaurant
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test("Reads stored pickup coordinates from the active, open fixture", () => {
+    expect(res.getStatus()).to.equal(200);
+    const restaurant = res.getBody();
+    expect(restaurant.id).to.equal(bru.getVar("restaurantId"));
+    expect(restaurant.is_active).to.equal(true);
+    expect(restaurant.is_open).to.equal(true);
+    expect(restaurant.latitude).to.be.a("number");
+    expect(restaurant.longitude).to.be.a("number");
+    expect(restaurant).not.to.have.any.keys("owner_id", "email", "password", "password_hash");
+    bru.setVar("pickupLat", restaurant.latitude);
+    bru.setVar("pickupLng", restaurant.longitude);
+    // A distinct, nearby delivery point for the seeded checkout coordinates.
+    bru.setVar("deliveryLat", Number((restaurant.latitude + 0.001).toFixed(6)));
+    bru.setVar("deliveryLng", restaurant.longitude);
+  });
+}

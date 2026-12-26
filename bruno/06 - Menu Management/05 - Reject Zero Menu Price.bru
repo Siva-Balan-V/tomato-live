@@ -1,0 +1,26 @@
+meta {
+  name: Reject Zero Menu Price
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}/menu
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  { "name": "Invalid Test Item", "price": "0.00" }
+}
+
+tests {
+  test("Rejects a zero price on a menu item", () => {
+    expect(res.getStatus()).to.equal(422);
+    expect(res.getBody().detail.some((error) => error.loc.includes("price"))).to.equal(true);
+  });
+}

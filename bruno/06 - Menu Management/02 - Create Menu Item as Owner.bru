@@ -1,0 +1,38 @@
+meta {
+  name: Create Menu Item as Owner
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}/menu
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  {
+    "name": "Bruno Checkout Meal",
+    "description": "Disposable menu fixture",
+    "price": "9.99",
+    "is_available": true
+  }
+}
+
+tests {
+  test("Creates an active, available item under the owning restaurant", () => {
+    expect(res.getStatus()).to.equal(201);
+    const item = res.getBody();
+    expect(item.id).to.be.a("string").and.not.be.empty;
+    expect(item.restaurant_id).to.equal(bru.getVar("restaurantId"));
+    expect(item.name).to.equal("Bruno Checkout Meal");
+    expect(item.price).to.equal(9.99);
+    expect(item.is_available).to.equal(true);
+    expect(item.is_active).to.equal(true);
+    bru.setVar("menuItemId", item.id);
+  });
+}

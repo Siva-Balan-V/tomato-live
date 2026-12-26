@@ -1,0 +1,30 @@
+meta {
+  name: Update Restaurant as Owner
+  type: http
+  seq: 3
+}
+
+patch {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  { "description": "Bruno checkout fixture", "is_open": true }
+}
+
+tests {
+  test("Updates the owning restaurant without closing it to checkout", () => {
+    expect(res.getStatus()).to.equal(200);
+    const restaurant = res.getBody();
+    expect(restaurant.id).to.equal(bru.getVar("restaurantId"));
+    expect(restaurant.description).to.equal("Bruno checkout fixture");
+    expect(restaurant.is_open).to.equal(true);
+    expect(restaurant.is_active).to.equal(true);
+  });
+}

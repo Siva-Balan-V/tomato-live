@@ -1,0 +1,36 @@
+meta {
+  name: Discover Orderable Menu Item
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}/menu?limit=50&offset=0
+  body: none
+  auth: bearer
+}
+
+params:query {
+  limit: 50
+  offset: 0
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test("Discovers a currently orderable item at the checkout restaurant", () => {
+    expect(res.getStatus()).to.equal(200);
+    const { items, total, limit, offset } = res.getBody();
+    expect(limit).to.equal(50);
+    expect(offset).to.equal(0);
+    expect(items).to.be.an("array").and.not.be.empty;
+    expect(total).to.be.at.least(items.length);
+    const restaurantId = bru.getVar("restaurantId");
+    expect(items.every((item) => item.restaurant_id === restaurantId && item.is_active && item.is_available)).to.equal(true);
+    const item = items.find(({ price }) => typeof price === "number" && price > 0);
+    expect(item).to.have.property("id").that.is.a("string").and.not.be.empty;
+    bru.setVar("menuItemId", item.id);
+  });
+}

@@ -1,0 +1,26 @@
+meta {
+  name: Reject Owner Changing Active Status
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  { "is_active": true }
+}
+
+tests {
+  test("Reserves restaurant active status to admins even for a no-op value", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Only admins may change restaurant active status");
+  });
+}

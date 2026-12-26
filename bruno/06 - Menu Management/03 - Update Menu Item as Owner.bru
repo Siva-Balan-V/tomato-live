@@ -1,0 +1,31 @@
+meta {
+  name: Update Menu Item as Owner
+  type: http
+  seq: 3
+}
+
+patch {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}/menu/{{menuItemId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{restaurantOwnerToken}}
+}
+
+body:json {
+  { "price": "10.50", "is_available": true }
+}
+
+tests {
+  test("Updates price while leaving the menu item orderable", () => {
+    expect(res.getStatus()).to.equal(200);
+    const item = res.getBody();
+    expect(item.id).to.equal(bru.getVar("menuItemId"));
+    expect(item.restaurant_id).to.equal(bru.getVar("restaurantId"));
+    expect(item.price).to.equal(10.5);
+    expect(item.is_active).to.equal(true);
+    expect(item.is_available).to.equal(true);
+  });
+}

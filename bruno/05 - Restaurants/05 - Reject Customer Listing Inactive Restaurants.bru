@@ -1,0 +1,26 @@
+meta {
+  name: Reject Customer Listing Inactive Restaurants
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/restaurants?include_inactive=true
+  body: none
+  auth: bearer
+}
+
+params:query {
+  include_inactive: true
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test("Rejects an inactive catalog request from a customer", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Only admins may list inactive restaurants");
+  });
+}

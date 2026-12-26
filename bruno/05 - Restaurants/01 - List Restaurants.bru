@@ -1,0 +1,33 @@
+meta {
+  name: List Restaurants
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/restaurants?limit=20&offset=0
+  body: none
+  auth: bearer
+}
+
+params:query {
+  limit: 20
+  offset: 0
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+tests {
+  test("Lists a bounded page of active restaurants for a customer", () => {
+    expect(res.getStatus()).to.equal(200);
+    const { items, total, limit, offset } = res.getBody();
+    expect(limit).to.equal(20);
+    expect(offset).to.equal(0);
+    expect(items).to.be.an("array");
+    expect(items.length).to.be.at.most(limit);
+    expect(total).to.be.at.least(items.length);
+    expect(items.every((item) => item.is_active === true)).to.equal(true);
+  });
+}

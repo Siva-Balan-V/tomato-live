@@ -1,0 +1,26 @@
+meta {
+  name: Reject Customer Editing Menu
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{baseUrl}}/api/restaurants/{{restaurantId}}/menu/{{menuItemId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{customerToken}}
+}
+
+body:json {
+  { "is_available": true }
+}
+
+tests {
+  test("Rejects a customer's attempt to edit the menu", () => {
+    expect(res.getStatus()).to.equal(403);
+    expect(res.getBody().detail).to.equal("Not authorized to manage this restaurant");
+  });
+}
