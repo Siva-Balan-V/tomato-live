@@ -10,7 +10,7 @@
 | R4.2 | The developer reported the external Gemini smoke passed six assertions in one case (exit code `0`): `llm_tool_calling`, `get_order_status`, grounded `PLACED`. No claim of full six-case evaluation or independent provider trace verification. |
 | R5 | Documentation and submission preparation. Public read-only endpoint probes returned `200`; [hosted CI](https://github.com/Siva-Balan-V/tomato-live/actions/runs/51983680398) succeeded on the deployed commit `278d00e8e10b6c968064dfacbb486807caad4994`. R5 does not change the deployment. |
 
-See [release evidence](submission.md#release-evidence) and the [submission checklist](submission.md#submission-checklist). The R5 addendum records the [official brief](challenge-specification.md), [traceability and scoring audit](evaluation-compliance.md), and [technical walkthrough](technical-walkthrough.md). The official evaluator result and unlock timestamp remain unverified. The rest of this file is historical; earlier branch tips and pending gates describe the status at the time, not current rollout status.
+See [release evidence](submission.md#release-evidence) and the [submission checklist](submission.md#submission-checklist). The R5 addendum records the [official brief](challenge-specification.md), [traceability and scoring audit](evaluation-compliance.md), and [technical walkthrough](technical-walkthrough.md). The portal later supplied a December 21, 2026 midnight cutoff; the repository creation timestamp is after that cutoff in UTC and IST. The official evaluator result remains unverified. The rest of this file is historical; earlier branch tips and pending gates describe the status at the time, not current rollout status.
 
 ## M10 audit
 

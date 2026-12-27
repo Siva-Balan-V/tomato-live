@@ -8,6 +8,8 @@ Tomato Live is a backend system for real-time food delivery dispatch, rider assi
 
 **Deployed application:** [`278d00e8e10b6c968064dfacbb486807caad4994`](https://github.com/Siva-Balan-V/tomato-live/commit/278d00e8e10b6c968064dfacbb486807caad4994). This is a dedicated synthetic deployment. Actor provisioning is intentionally enabled for challenge judging and should be disabled after evaluation. Use synthetic data only. Keep bearer tokens and the challenge-issued webhook credential private.
 
+Use [Swagger UI](https://tomato-live.sbvdev.tech/docs) as the browser-facing live link. The API origin has no landing page (`GET /` returns `404`).
+
 ## Evaluator quick-start
 
 Use Swagger or an HTTP client. Except for the public probes, actor provisioning and signed webhook, send `Authorization: Bearer <role-token>` using the role in the table. Keep the returned IDs and tokens for the same checkout. Wrap UUID substitutions in JSON quotes; coordinates and quantities are JSON numbers.
@@ -39,7 +41,13 @@ python scripts/mock_payment_provider.py \
 
 For a full endpoint list, see [Endpoint reference](#endpoint-reference) and the [API contracts](docs/api-contracts.md). The [submission evidence](docs/submission.md) includes the exact external harness invocation. That harness asserts provider-disabled fallback, so use it for repeatable testing against an isolated fallback-configured evaluator, not as a live Gemini test.
 
-## Current status
+## Test logins and synthetic actors
+
+There are no published static evaluator logins. On the evaluation deployment, use [`POST /api/eval/actors`](docs/api-contracts.md#14-evaluation-actors-m9) without credentials. The [quick-start payload](#evaluator-quick-start) provisions a customer, restaurant and rider, and returns separate short-lived bearer tokens. Use the customer token for checkout, tracking and support, the restaurant token for accepting and readying its orders, and the rider token for location, offer acceptance, pickup and delivery. Use each returned token directly as `Authorization: Bearer <token>`; do not send it to the login endpoint. Use the restaurant and rider **profile IDs** for their resource paths. Provision a new synthetic set when tokens expire rather than reusing stale IDs or tokens.
+
+For password-based **local** testing, register a customer via `POST /api/auth/register`, exchange the credentials at `POST /api/auth/login`, and verify the token with `GET /api/auth/me`. The actor hook does not mint admins; use [local admin bootstrap](#admin-bootstrap-and-restaurant-provisioning) for privileged tests, with a privately chosen password. The [loopback evaluator setup](#isolated-evaluation-m9) reproduces dynamic provisioning locally.
+
+## Feature implementation status
 
 - **M1 (complete):** FastAPI scaffold, PostgreSQL/Redis config, Alembic bootstrap, `/health` and `/ready`, Docker Compose, baseline tests.
 - **M2 (complete):** User model + Alembic migration, customer registration/login, JWT auth, `/api/auth/me`, role-based authorization dependencies, unit + real PostgreSQL integration tests.
@@ -53,6 +61,8 @@ For a full endpoint list, see [Endpoint reference](#endpoint-reference) and the 
 - **M10 (complete):** Containerized deployment behind Caddy, with Alembic migration gating and isolated public evaluator configuration. External functional acceptance passed; this was the repository harness, not the official evaluator.
 
 ## Architecture
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the system diagram, data model, transaction boundaries and trade-offs.
 
 ```mermaid
 flowchart LR
@@ -103,6 +113,9 @@ flowchart LR
 
 ## Environment configuration
 
+- [`.env.example`](.env.example) is the local development template. Replace the signing-key placeholder privately before startup; use disposable local database and mock webhook settings. AI is optional and disabled by default.
+- [`deploy/production.env.example`](deploy/production.env.example) is the deployment template. Populate a private environment file outside the checkout; do not reuse local credentials. For the loopback actor stack, inject a separate `EVAL_JWT_SECRET` and local `PAYMENT_WEBHOOK_SECRET` as described in [isolated evaluation](#isolated-evaluation-m9).
+
 1. Create local env file:
    ```bash
    cp .env.example .env
@@ -132,11 +145,12 @@ Notes:
 
 ## Local development (host Python)
 
+Set up the local environment above before starting the app. If `.env` already exists, keep it rather than replacing it with the template.
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
 docker compose up -d postgres redis
 alembic upgrade head
 uvicorn app.main:app --reload
@@ -718,6 +732,16 @@ Run from a configured local virtual environment against dedicated PostgreSQL and
 - **R4.1 functional:** The external HTTPS harness logged both PASS markers for checkout, signed payment, natural offer expiry, duplicate acceptance, SSE, support fallback and concurrent cross-order capacity/release. The developer reported exit code `0` after correcting an initial payment `401` with the challenge-issued environment setting. No application change was needed.
 - **R4.2 live Gemini:** The developer reported one public `gemini-3.1-flash-lite` smoke passed all six assertions with exit code `0`. The observed response was “Your order was placed and has not been accepted yet.” It returned `source: llm_tool_calling`, executed `get_order_status`, and grounded the answer in `PLACED`. This was not the full six-case suite or independent provider trace verification.
 - See the [submission report](docs/submission.md#release-evidence) for provenance, infrastructure, and remaining gates. The [official brief](docs/challenge-specification.md), [traceability audit](docs/evaluation-compliance.md#official-requirement-traceability), and [technical walkthrough](docs/technical-walkthrough.md) are available. The official evaluator has not been verified.
+
+## AI usage log
+
+| Tool | Role in the project |
+| --- | --- |
+| ChatGPT | Assisted with architecture exploration, milestone planning, implementation prompts, debugging suggestions and review. |
+| OpenCode | Assisted with repository implementation, test execution and diagnosis, and documentation, using the checked-in code and observed command results. |
+| Google Gemini | Runtime provider for customer support. It uses the application's read-only tools; the server grounds responses in the returned facts and falls back when a live answer is unavailable. This is separate from AI-assisted development. |
+
+The developer directed scope and release decisions and reported the manual Bruno and public Gemini results. AI-assisted edits and automated checks are not manual verification. See the [acceptance report](docs/manual-acceptance-report.md) and [release evidence](docs/submission.md#release-evidence) for provenance. This log describes how the tools were used; it does not estimate usage or reconstruct private prompts.
 
 ## Known limitations
 

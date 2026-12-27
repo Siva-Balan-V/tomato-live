@@ -50,6 +50,8 @@ This is the recorded invocation, not a recommendation to rerun it on the current
 | Hosted CI (R5) | [GitHub Actions run 51983680398](https://github.com/Siva-Balan-V/tomato-live/actions/runs/51983680398) succeeded on the deployed SHA; the Docker build and dependencies/migrations/full test suite steps passed. This is independent of the external harness. |
 | Local regression and manual acceptance | [R2.5.8 local evidence](manual-acceptance-report.md): 384 passed, zero failed or skipped, on isolated PostgreSQL/Redis; Alembic head `a7f3d91c0b42` with no detected drift; 101 Bruno requests cover 27/27 operations. The developer confirmed 13 modules, 34 core checkpoints and 10 Negative Testing requests. |
 | Historical load and recovery | [M9 local benchmarks and drills](development-checkpoint.md#m9-verification): two local 200-order runs and isolated recovery checks. These were not tests of the cloud VM or evidence of 50,000 orders/day. |
+| Pre-submission live link | Swagger rendered in a fresh headless Chrome incognito context without signing in or calling application endpoints. Normal TLS validation succeeded for `/health`, `/ready`, `/docs` and `/openapi.json`, all HTTP `200`; the bare `/` returned `404`. |
+| Pre-submission contracts | The public and locally generated OpenAPI documents matched. Required route methods, actor and offer fields, `Idempotency-Key`, SSE media type and the webhook header were verified without mutating data. The official brief requires grounded tool use but does not prescribe tool identifiers; the existing names are listed in [ARCHITECTURE.md](../ARCHITECTURE.md#ai-support). |
 
 ### R4.1 external functional acceptance
 
@@ -74,7 +76,7 @@ All six **assertions in this one smoke** passed: correct order, nonempty answer,
 
 - Single-host synthetic evaluator; no cloud load or HA claim. SSE sends current snapshots, not durable replay, and ETA is approximate.
 - Support is single-turn and limited to stored facts; provider availability and quota can trigger fallback. No full live suite or cost/quality guarantee.
-- GitHub confirms the repository is public and was created at `2026-12-21T07:41:23Z`. The supplied brief does not include the unlock timestamp or final submission procedure, so creation timing compliance remains pending. No official evaluator verdict or result for 100 riders and 300 orders in two minutes is recorded. See the [scoring audit](evaluation-compliance.md#official-scoring-checklist) for implementation discrepancies.
+- GitHub confirms the repository is public and was created at `2026-12-21T07:41:23Z` (`13:11:23` IST). That is after the portal's December 21, 2026 midnight cutoff under either UTC or IST; the supplied cutoff does not specify a timezone. No official evaluator verdict or result for 100 riders and 300 orders in two minutes is recorded. See the [scoring audit](evaluation-compliance.md#official-scoring-checklist) for implementation discrepancies.
 
 ## Submission checklist
 
@@ -83,6 +85,7 @@ All six **assertions in this one smoke** passed: correct order, nonempty answer,
 - [x] Local regression, migration evidence, Bruno coverage and hosted CI recorded.
 - [x] Document synthetic-only actor provisioning and post-judging shutdown of the public actor route.
 - [x] Record the organizer-supplied brief and verify public repository visibility.
-- [ ] Confirm the authoritative unlock timestamp, final submission fields and evaluator access. Official M7 names location and delay questions; the separate six-case internal AI suite is not explicitly required by the supplied brief.
-- [ ] Publish the docs-only R5 revision when authorized and confirm its hosted CI. Do not redeploy solely to publish documentation.
+- [x] Record the portal's creation cutoff, verify the repository creation timestamp, and document the [README](../README.md) and root [architecture](../ARCHITECTURE.md) requirements.
+- [ ] Confirm the portal's final URL fields and evaluator access before submitting. The links lock after submission. Use [Swagger UI](https://tomato-live.sbvdev.tech/docs) for a browser-facing live link if the portal accepts a path; the bare API origin returns `404` at `/`.
+- [ ] Keep the deployment operational through January 31, 2027. A current health check does not establish future availability.
 - [ ] Obtain and record an official evaluator verdict if required; submit through the official channel.
