@@ -6,6 +6,9 @@
 
 # A public hostname uses automatic HTTPS; localhost uses Caddy's internal CA.
 https://{$CADDY_SITE}:{$CADDY_HTTPS_PORT:443} {
+	# Redirect the root URL to Swagger documentation.
+	redir / /docs 302
+
 	# Caddy flushes text/event-stream immediately by default. Leave encoding
 	# and response buffering off so tracking streams stay live.
 	reverse_proxy api:8000
