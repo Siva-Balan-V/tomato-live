@@ -1,6 +1,6 @@
 # Tomato Live
 
-Tomato Live is a food-delivery backend for the FirstHire / India AI Open Round 2 backend challenge. It takes a customer order from checkout to delivery while handling payment retries, assigning riders without exceeding capacity, keeping customers informed in real time, and answering support questions from recorded order facts.
+Tomato Live is a backend system for real-time food delivery dispatch, rider assignment, order tracking, and AI-powered customer support, developed for the India AI Open contest organized by AccioJob, under the Software Engineer (Backend) – Build track. It takes a customer order from checkout to delivery while handling payment retries, assigning riders without exceeding capacity, keeping customers informed in real time, and answering support questions from recorded order facts.
 
 ## Public evaluator
 

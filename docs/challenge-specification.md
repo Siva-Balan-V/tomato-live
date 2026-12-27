@@ -1,6 +1,6 @@
 # Official Challenge Specification
 
-Source: problem statement supplied by the project owner from the organizing team. The transcription below preserves the requirements and scoring; the literal webhook credential is redacted because it authenticates callbacks on the live evaluator. Use the organizer-provided value in the private `PAYMENT_WEBHOOK_SECRET` setting. The [earlier reconstruction](challenge-specification-reconstructed.md) is historical and not authoritative. The supplied text does not state the unlock timestamp or final submission instructions.
+Source: India AI Open, Round 2, organized by AccioJob. The project owner supplied the problem statement from the organizing team. The transcription below preserves the requirements and scoring; the literal webhook credential is redacted because it authenticates callbacks on the live evaluator. Use the organizer-provided value in the private `PAYMENT_WEBHOOK_SECRET` setting. The [earlier reconstruction](challenge-specification-reconstructed.md) is historical and not authoritative. The supplied text does not state the unlock timestamp or final submission instructions.
 
 ---
 

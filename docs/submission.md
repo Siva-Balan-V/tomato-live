@@ -1,6 +1,6 @@
 # Tomato Live submission
 
-**FirstHire / India AI Open Round 2 backend challenge.** The synthetic evaluator is publicly deployed. The repository's external functional harness and a separate live Gemini smoke passed. Neither is a verdict from the official evaluator.
+**India AI Open, Round 2, organized by AccioJob.** Tomato Live is the Order Dispatch and Live Tracking Backend problem for the Software Engineer (Backend) track at the Build level. The synthetic evaluator is publicly deployed. The repository's external functional harness and a separate live Gemini smoke passed. Neither is a verdict from the official evaluator.
 
 | Field | Value |
 | --- | --- |
