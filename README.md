@@ -1,12 +1,43 @@
-# tomato-live
+# Tomato Live
 
-Food delivery backend foundation (modular monolith) for orders, payments, riders, dispatch, tracking, and support.
+Tomato Live is a food-delivery backend for the FirstHire / India AI Open Round 2 backend challenge. It takes a customer order from checkout to delivery while handling payment retries, assigning riders without exceeding capacity, keeping customers informed in real time, and answering support questions from recorded order facts.
 
-## M10 submission
+## Public evaluator
 
-- [Submission checklist and evidence](docs/submission.md): public repository metadata, verified local baseline, and pending acceptance gates.
-- [Runtime diagram](docs/architecture.md#2-runtime-components), [technical walkthrough](docs/submission.md#technical-walkthrough), and [local benchmark results](docs/development-checkpoint.md#m9-verification).
-- [Single-VPS deployment guide](docs/deployment.md): local TLS smoke passed; no public deployment URL has been verified.
+**HTTPS:** [Base URL](https://tomato-live.sbvdev.tech) · [Swagger UI](https://tomato-live.sbvdev.tech/docs) · [OpenAPI JSON](https://tomato-live.sbvdev.tech/openapi.json) · [Health](https://tomato-live.sbvdev.tech/health) · [Readiness](https://tomato-live.sbvdev.tech/ready)
+
+**Deployed application:** [`278d00e8e10b6c968064dfacbb486807caad4994`](https://github.com/Siva-Balan-V/tomato-live/commit/278d00e8e10b6c968064dfacbb486807caad4994). This is a dedicated synthetic deployment. Actor provisioning is intentionally enabled for challenge judging and should be disabled after evaluation. Use synthetic data only. Keep bearer tokens and the challenge-issued webhook credential private.
+
+## Evaluator quick-start
+
+Use Swagger or an HTTP client. Except for the public probes, actor provisioning and signed webhook, send `Authorization: Bearer <role-token>` using the role in the table. Keep the returned IDs and tokens for the same checkout. Wrap UUID substitutions in JSON quotes; coordinates and quantities are JSON numbers.
+
+| Step | Request and payload | Expected result |
+| --- | --- | --- |
+| 1. Check service | `GET /health`, `GET /ready` (public) | `200`; readiness reports PostgreSQL and Redis healthy. |
+| 2. Provision actors | `POST /api/eval/actors` (public), `{"customers":1,"restaurants":1,"riders":1,"rider_capacity":1,"near":{"lat":11.0168,"lng":76.9558}}` | `200`; capture `customers[0]`, `restaurants[0]`, and `riders[0]`. Each has `id` and `token`; restaurant and rider IDs are profile IDs. |
+| 3. Discover catalog | `GET /api/restaurants/{restaurant_id}`, then `GET /api/restaurants/{restaurant_id}/menu` (customer) | `200`; record the pickup coordinates and a menu `items[].id` that is available. |
+| 4. Create checkout | `POST /api/orders` (customer) with a unique `Idempotency-Key` and `{"restaurant_id":"<restaurant_id>","items":[{"menu_item_id":"<menu_item_id>","quantity":1}],"delivery_address":"Synthetic delivery point","delivery_latitude":11.0178,"delivery_longitude":76.9558}` | `201`, `PLACED / PENDING`; save `id` and `total`. Reuse the same key and equivalent payload only to replay this order. |
+| 5. Confirm payment | `POST /api/payments/webhook` with `X-Signature`, no bearer; use the signing instructions below and the authoritative `total` | `200`, `processed`; remains `PLACED` with payment `SUCCEEDED`. |
+| 6. Accept and ready | `POST /api/orders/{order_id}/status` (restaurant owner), first `{"status":"ACCEPTED"}`, then `{"status":"READY"}` | `200` each. `READY` enqueues dispatch; it does not assign a rider inline. |
+| 7. Send heartbeats | `POST /api/riders/{rider_id}/location` (rider), `{"lat":11.0168,"lng":76.9558}` using the actual pickup coordinates from step 3 | `200`, `status: updated`. Riders start available with no location. Refresh about every five seconds while waiting; location is stale after 60 seconds by default. |
+| 8. Find offer | `GET /api/riders/{rider_id}/offers` (rider) | `200`; poll for an offer with this `order_id`. An empty list is valid while dispatch is pending. |
+| 9. Accept offer | `POST /api/riders/{rider_id}/offers/{offer_id}/accept` (same rider, no body) before `expires_at` | `200`, `ACTIVE` assignment. Offers expire 30 seconds after issuance; use a new offer after expiry. |
+| 10. Track | `GET /api/orders/{order_id}/track` (owning customer), with `Accept: text/event-stream` | `200`; keep the stream open with `curl -N`. It may also be opened before assignment to observe that transition. |
+| 11. Fulfill | `POST /api/orders/{order_id}/status` (assigned rider) with `{"status":"PICKED_UP"}`, then `{"status":"DELIVERED"}`; ping toward delivery in between | `200` each. The terminal tracking snapshot reports `DELIVERED / COMPLETED`, no coordinates, ETA zero, then EOF. |
+| 12. Ask support | `POST /api/support/ask` (owning customer), `{"order_id":"<order_id>","question":"What is the current status of my order?"}` | `200`; check `order_id`, `answer`, `source`, `tools_used` and `facts`. Live Gemini is enabled on the evaluator; a supported question can use provider quota, and fallback remains possible. |
+
+**Challenge webhook signing.** Inject the challenge-issued value as `PAYMENT_WEBHOOK_SECRET` from a trusted private environment. Do not put it in a command argument, example payload, or repository file. Send `Content-Type: application/json` and `X-Signature: t=<unix_seconds>,v1=<hex_digest>`. The digest is HMAC-SHA256, keyed by `PAYMENT_WEBHOOK_SECRET`, over the timestamp text, a literal `.`, and the **exact raw JSON bytes** sent. The default timestamp tolerance is 300 seconds. The body is `{"id":"<unique_event_id>","type":"payment.succeeded","data":{"order_id":"<order_id>","amount":12.50}}`; replace the example amount with the checkout total in currency units, not integer cents. An equivalent signed replay of the same event ID returns `already_processed`. See the [webhook contract](docs/api-contracts.md#10-payment-webhook-m4).
+
+With the signing credential already injected securely and the shell variables `ORDER_ID` and `ORDER_TOTAL` populated from checkout, the repository signer can make the callback:
+
+```bash
+python scripts/mock_payment_provider.py \
+  --api-url https://tomato-live.sbvdev.tech \
+  --order-id "$ORDER_ID" --amount "$ORDER_TOTAL"
+```
+
+For a full endpoint list, see [Endpoint reference](#endpoint-reference) and the [API contracts](docs/api-contracts.md). The [submission evidence](docs/submission.md) includes the exact external harness invocation. That harness asserts provider-disabled fallback, so use it for repeatable testing against an isolated fallback-configured evaluator, not as a live Gemini test.
 
 ## Current status
 
@@ -17,10 +48,31 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - **M5.1 (complete):** Rider provisioning/profile/availability APIs, Redis GEO last-known location + freshness (server timestamp, atomic Lua update), internal nearby lookup, simulator, unit + real PostgreSQL/Redis integration tests.
 - **M6 (complete):** Paid `READY` dispatch via PostgreSQL outbox, relay, and Celery; 30-second rider offers, atomic capacity-aware acceptance, and assigned-rider pickup/delivery. Full Docker image suite: 208 passed, no skips. See [development checkpoint](docs/development-checkpoint.md) for recovery evidence and limits.
 - **M7 (complete):** Customer-only SSE order tracking, fresh assigned-rider location, and estimated delivery time. No new database migration. Full Docker image regression: 233 passed, no skips.
-- **M8 (implementation complete):** Owner-only order support, evidence-based delay classification, deterministic fallback, and optional OpenAI/Gemini tool calling. Docker regression: 340 passed; live-provider verification pending. No new database migration.
-- **M9 (local verification complete):** Gated evaluator actors, black-box suite, 200-order simulation, recovery drills and CI. Official evaluator and live-provider acceptance are pending.
+- **M8 (complete):** Owner-only order support, evidence-based delay classification, deterministic fallback, and optional Gemini/OpenAI tool calling. A separate public Gemini smoke passed.
+- **M9 (complete):** Gated evaluator actors, black-box suite, local 200-order simulations and recovery drills, and hosted CI.
+- **M10 (complete):** Containerized deployment behind Caddy, with Alembic migration gating and isolated public evaluator configuration. External functional acceptance passed; this was the repository harness, not the official evaluator.
 
 ## Architecture
+
+```mermaid
+flowchart LR
+    Client[Customer, restaurant, rider and evaluator] -->|HTTPS and SSE| Proxy[Caddy]
+    Proxy --> API[FastAPI modular monolith]
+    API -->|Orders, payments, assignments and outbox| PG[(PostgreSQL 16)]
+    API -->|Rider heartbeats and tracking signals| Redis[(Redis 7)]
+    PG -->|Due events and leased claims| Relay[Outbox relay and reconciler]
+    Relay -->|Publish Celery tasks| Redis
+    Redis -->|Deliver tasks| Worker[Celery dispatch worker]
+    Worker -->|Eligibility, offers and retry state| PG
+    Worker -->|Nearby riders and freshness| Redis
+    API -->|Optional grounded support| Gemini[Gemini]
+```
+
+**Order lifecycle:** `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`. Payment has separate state: an authenticated, idempotent webhook confirms the exact stored total without advancing the order. Only the owner can accept and ready a paid order; only its assigned rider can pick up and deliver. Authorized cancellation is limited to earlier states.
+
+**Dispatch and recovery:** The `READY` transaction commits status, history, a dispatch job, and an outbox event together. The relay publishes due tasks to Celery and retries failed publishes. Expired claims and reconciliation recover stalled work; delivery can be at least once, so workers recheck durable state and deadlines. Redis GEO supplies nearby candidates and heartbeat freshness. Matching favors untried or least recently offered eligible riders before distance and a stable tie-break, rather than always choosing the absolute nearest. Acceptance takes PostgreSQL row locks and rechecks eligibility and occupied capacity; pending offers consume no slot. An expired offer can be replaced, and delivery frees capacity.
+
+**Tracking and support:** Owner-only SSE streams current state and fresh rider coordinates, with a distance-based estimate to pickup and delivery before pickup, and to delivery afterward. AI support uses read-only tools for order, payment, assignment, ETA, history and delays; answers are grounded in their results, with deterministic fallback when the provider cannot be used.
 
 - `app/core` – settings, security utilities, auth dependencies, exceptions, readiness checks, shared dependencies
 - `app/database` – SQLAlchemy engine/session/base and Alembic migrations
@@ -36,11 +88,12 @@ Food delivery backend foundation (modular monolith) for orders, payments, riders
 - FastAPI + Uvicorn
 - PostgreSQL 16 + SQLAlchemy 2.x + psycopg v3
 - Alembic
-- Redis 7
-- Celery
+- Redis 7 + Celery
+- Docker Engine + Compose, Caddy, and Server-Sent Events
+- Google Gemini tool calling with grounded fallback
 - Pydantic Settings
 - JWT (`PyJWT`, HS256) + Passlib/bcrypt
-- Pytest
+- Pytest + GitHub Actions
 
 ## Prerequisites
 
@@ -111,10 +164,13 @@ Start infrastructure only:
 docker compose up -d postgres redis
 ```
 
-Start full stack (API + worker + outbox relay + infrastructure):
+Build, migrate, and start the full development stack from a configured local `.env`:
 
 ```bash
-docker compose up -d --build
+docker compose up -d --wait postgres redis
+docker compose build
+docker compose run --rm --no-deps api alembic upgrade head
+docker compose up -d --wait
 ```
 
 Check status:
@@ -128,6 +184,8 @@ docker compose ps
 ```bash
 alembic current
 alembic upgrade head
+alembic current --check-heads
+alembic check
 ```
 
 Create a migration after models are added:
@@ -602,7 +660,7 @@ The script creates fixtures, signs a mock payment, waits for a real dispatch off
 
 Use `POST /api/support/ask` with the owning customer's bearer token and a JSON body containing `order_id` and `question`. Ask about order status, pickup, rider assignment, payment, ETA, milestones, or delays. See the [support API contract](docs/api-contracts.md#13-order-support-m8) for request and response examples.
 
-The endpoint works without an AI key. R2.5.4 targets the Gemini free tier through its OpenAI-compatible Chat Completions endpoint: `SUPPORT_AI_ENABLED=false`, `SUPPORT_AI_PROVIDER=gemini`, `SUPPORT_AI_MODEL=gemini-3.1-flash-lite`, `SUPPORT_AI_TIMEOUT_SECONDS=10`, and `SUPPORT_AI_GEMINI_MAX_REQUESTS_PER_MINUTE=12` (shared Redis sliding-window limit; observed free tier 15 RPM / 250,000 TPM, daily quota unconfirmed). To keep the OpenAI adapter, set `SUPPORT_AI_PROVIDER=openai` and `SUPPORT_AI_MODEL=gpt-4o-mini`. Opt in only with a separately authorized `SUPPORT_AI_API_KEY`; never use a ChatGPT subscription or development-tool login credential. Gemini tool-call metadata (`extra_content.google.thought_signature`) is preserved exactly when returned and never fabricated. Without a usable provider, the response reports `source: fallback`. Live-provider acceptance still requires explicit authorization.
+The endpoint works without an AI key. The shipped default is `SUPPORT_AI_ENABLED=false`; the public evaluator was separately configured for `gemini-3.1-flash-lite` with a Redis-shared limit of 12 provider requests/minute. Daily quota is not established. Gemini runs through its OpenAI-compatible API; the optional OpenAI adapter can also be configured. Without a usable provider, the response reports `source: fallback`. Further live or paid runs require explicit authorization.
 
 Run the support evaluation against configured PostgreSQL and Redis:
 
@@ -616,7 +674,7 @@ These evaluations stub provider HTTP traffic and use real PostgreSQL and Redis f
 
 ## Isolated evaluation (M9)
 
-Use `compose.eval.yml` with a dedicated project name. It enables `ENABLE_EVAL_ACTORS=true`, binds the API to loopback on port 18090, and disables the paid provider. Supply a disposable `EVAL_JWT_SECRET` and the explicitly authorized `PAYMENT_WEBHOOK_SECRET` in the environment; do not put either in fixtures or command arguments. Ordinary production keeps `ENABLE_EVAL_ACTORS=false`. Use the [deployment runbook](docs/deployment.md#host-and-configuration) for a separately authorized public evaluator; never expose the route on a stack with production data.
+Use `compose.eval.yml` with a dedicated project name. It enables `ENABLE_EVAL_ACTORS=true`, binds the API to loopback on port 18090, and leaves the provider off by default. For the harness, keep `EVAL_SUPPORT_AI_ENABLED=false`. Supply distinct disposable `EVAL_JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` values in the private local environment; use the same local payment value for Compose and the harness process. Ordinary production keeps `ENABLE_EVAL_ACTORS=false`. Never enable the route on a stack with production data.
 
 ```bash
 docker compose -p tomato-m9 -f compose.eval.yml up -d --wait postgres redis
@@ -651,11 +709,26 @@ See the [compliance matrix](docs/evaluation-compliance.md) and [checkpoint](docs
 pytest -q
 ```
 
-Auth, restaurant/menu, order creation/idempotency, retrieval, state-machine, migration, concurrency, and query-budget integration tests use a real PostgreSQL test database (`tomato_live_test`) created from the configured local DB connection and migrated with Alembic. Unit tests do not require PostgreSQL/Redis services.
+Run from a configured local virtual environment against dedicated PostgreSQL and Redis, never a public database. Integration setup creates and migrates `tomato_live_test`; dependency-dependent tests may skip if services are unavailable. CI requires zero skips. The [final local regression](docs/manual-acceptance-report.md#independent-and-historical-evidence) recorded **384 passed, 0 failed, 0 skipped**. [Hosted CI for the deployed SHA](https://github.com/Siva-Balan-V/tomato-live/actions/runs/51983680398) completed successfully.
+
+**Bruno:** Open the native [`bruno/`](bruno/) collection in Bruno Desktop, choose **Local Evaluation**, and follow the [manual sequence](bruno/README.md#numbered-walkthrough) on the loopback evaluator. Do not use **Run All**; requests depend on captured variables or deliberately conflicting states. The collection has 101 requests covering all 27 OpenAPI operations; the [local acceptance report](docs/manual-acceptance-report.md) distinguishes manual confirmation from automated evidence.
+
+## Acceptance results
+
+- **R4.1 functional:** The external HTTPS harness logged both PASS markers for checkout, signed payment, natural offer expiry, duplicate acceptance, SSE, support fallback and concurrent cross-order capacity/release. The developer reported exit code `0` after correcting an initial payment `401` with the challenge-issued environment setting. No application change was needed.
+- **R4.2 live Gemini:** The developer reported one public `gemini-3.1-flash-lite` smoke passed all six assertions with exit code `0`. The observed response was “Your order was placed and has not been accepted yet.” It returned `source: llm_tool_calling`, executed `get_order_status`, and grounded the answer in `PLACED`. This was not the full six-case suite or independent provider trace verification.
+- See the [submission report](docs/submission.md#release-evidence) for provenance, infrastructure, and remaining gates. The [official brief](docs/challenge-specification.md), [traceability audit](docs/evaluation-compliance.md#official-requirement-traceability), and [technical walkthrough](docs/technical-walkthrough.md) are available. The official evaluator has not been verified.
+
+## Known limitations
+
+- The evaluator is single-host, not HA. Local load tests and cloud functional acceptance do not establish sustained cloud throughput, availability guarantees, or capacity of 50,000 orders/day.
+- SSE delivers current snapshots and heartbeats, not durable event replay. ETA is a straight-line heuristic, not route- or traffic-aware.
+- The payment path confirms signed challenge events; it does not move or refund money. Support is single-turn and bounded by stored facts, recognized topics, provider quota and fallback.
+- The public actor endpoint is unauthenticated by design for judging, restricted operationally to synthetic data, and should be disabled once judging ends.
 
 ## Endpoint reference
 
-All 27 operations from the local [OpenAPI schema](http://localhost:8000/openapi.json) are listed below. Role and ownership rules come from the route handlers and services; role names imply an active-user Bearer JWT. The table shows normal success codes and selected runtime behavior, not every error. See [API contracts](docs/api-contracts.md) for payloads and examples.
+All 27 operations from the [public OpenAPI schema](https://tomato-live.sbvdev.tech/openapi.json) are listed below. Role and ownership rules come from the route handlers and services; role names imply an active-user Bearer JWT. The table shows normal success codes and selected runtime behavior, not every error. See [API contracts](docs/api-contracts.md) for payloads and examples.
 
 | Method | Path | Access | Success / purpose |
 | --- | --- | --- | --- |

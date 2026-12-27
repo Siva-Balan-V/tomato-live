@@ -1,5 +1,7 @@
 # R2.5.8 manual acceptance report
 
+This is a historical record of local closure. For the later public deployment, functional acceptance and live Gemini smoke, see the [R5 submission evidence](submission.md#release-evidence).
+
 ## Scope and evidence
 
 Closure date: 2026-12-26. Release milestone: R2.5.8; application OpenAPI version: `0.1.0`. Tested source baseline: `73a870d77a4e96044162a5deeead991fc81bcae0`, with release packaging hardening applied for the final automated rerun. The local evaluator used Bruno Desktop 4.4.0, Compose project `tomato-local-eval`, `http://127.0.0.1:18090`, and isolated PostgreSQL, Redis, Celery worker and transactional outbox relay. Manual payments used the local mock sender; manual support normally used deterministic fallback. This report does not establish public or official evaluator acceptance.

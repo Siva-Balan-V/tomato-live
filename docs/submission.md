@@ -1,50 +1,88 @@
-# Tomato Live M10 Submission
+# Tomato Live submission
 
-**Status: draft for review.** Local M9 verification is recorded below. This is not a final submission or a claim of official acceptance, public deployment, or production readiness.
+**FirstHire / India AI Open Round 2 backend challenge.** The synthetic evaluator is publicly deployed. The repository's external functional harness and a separate live Gemini smoke passed. Neither is a verdict from the official evaluator.
 
-| Field | Recorded value |
+| Field | Value |
 | --- | --- |
-| Public source repository | [Siva-Balan-V/tomato-live](https://github.com/Siva-Balan-V/tomato-live) |
-| GitHub creation time | `2026-12-21T07:41:23Z` |
-| Confirmed remote `master` | `2efdb42`; does not contain the verified local M9 baseline |
-| Verified local baseline | M9 `a6be9d5`: 357 passed, 0 failed, 0 skipped in Docker |
-| M10 release commit | Resolve the local `feat(deployment): prepare production infrastructure and release verification` commit before an authorized rollout. It has not been published. |
-| Hosted CI | No hosted GitHub Actions runs confirmed; the [workflow](../.github/workflows/ci.yml) was checked locally at M9 |
-| Public deployment URL | None available; see the [single-VPS deployment guide](deployment.md) for the separate deployment work |
-| Public Swagger URL | Not verified; expected path is `/docs` on the verified HTTPS origin |
-| Original brief, unlock timestamp, and authoritative good-to-have criteria | Not supplied; submission timing, mandatory and bonus coverage, and required submission fields cannot be certified |
+| Source | [Siva-Balan-V/tomato-live](https://github.com/Siva-Balan-V/tomato-live) |
+| Public backend | [tomato-live.sbvdev.tech](https://tomato-live.sbvdev.tech) |
+| API documentation | [Swagger UI](https://tomato-live.sbvdev.tech/docs) · [OpenAPI JSON](https://tomato-live.sbvdev.tech/openapi.json) |
+| Service status | [Health](https://tomato-live.sbvdev.tech/health) · [Readiness](https://tomato-live.sbvdev.tech/ready) |
+| Deployed application | [`278d00e8e10b6c968064dfacbb486807caad4994`](https://github.com/Siva-Balan-V/tomato-live/commit/278d00e8e10b6c968064dfacbb486807caad4994), as reported by the deployer; API schema version `0.1.0` |
+| R5 documentation | Documentation-only revision prepared separately from the deployed application; it does not require a redeploy |
+| Infrastructure (deployer-reported) | Google Compute Engine `asia-south1-a` (Mumbai), `e2-standard-2` (2 vCPU, 8 GB), Ubuntu 24.04 LTS, 50 GB balanced persistent disk, static public IPv4, Caddy with trusted HTTPS. PostgreSQL and Redis are not publicly exposed. |
 
-## Technical Walkthrough
+## Technical walkthrough
 
-Start with the [runtime diagram](architecture.md#2-runtime-components), [complete endpoint table](../README.md#endpoint-reference), and [API contracts](api-contracts.md). The [local evaluation instructions](../README.md#isolated-evaluation-m9) run the black-box workflow on a disposable Compose stack, not the public deployment.
+FastAPI is a modular monolith backed by PostgreSQL 16 and Redis 7. PostgreSQL is authoritative for order history, payment confirmation, assignments, and outbox work. A relay publishes due work to Celery; workers use Redis GEO and fresh heartbeats plus database eligibility and capacity checks. Caddy terminates HTTPS without buffering the SSE stream. See the [architecture diagram](../README.md#architecture), [endpoint reference](../README.md#endpoint-reference), and [API contracts](api-contracts.md).
 
-1. [Checkout and state machine](architecture.md#6-key-workflows): A customer submits an order with `Idempotency-Key`. PostgreSQL commits the order, priced item snapshots, initial history, and replay record together. An equivalent retry returns the original response; a conflicting reuse is rejected.
-2. [Payment](../README.md#payment-webhooks-m4): The signed mock webhook verifies the raw body and exact amount and records confirmation idempotently. Payment does not advance the order status; the owning restaurant accepts and readies the paid order. A paid cancellation can flag a refund for reconciliation, but no funds are transferred or refunded.
-3. [Dispatch and fulfillment](architecture.md#82-dispatch-and-assignment-m6): Paid `READY` commits a job and outbox event together. The relay publishes to Celery, and the worker uses Redis GEO and freshness data with PostgreSQL eligibility checks. Offers expire after 30 seconds; row locks make acceptance capacity-safe, and only the assigned rider can pick up and deliver.
-4. [Tracking](architecture.md#83-live-order-tracking-m7) and [support](architecture.md#84-customer-support-m8): The owning customer gets SSE snapshots with fresh rider coordinates and a distance-based ETA, or can ask a single-turn question answered from stored facts. Support has a deterministic fallback; live paid model tool calling has not been verified.
-
-## Local Evidence and Benchmarks
-
-| Evidence | Recorded result |
+| Requirement area | Implementation and evidence |
 | --- | --- |
-| [M9 regression and black-box run](development-checkpoint.md#m9-verification) | 357 passed, zero failures or skips; one migration head, no drift. End-to-end HTTP/SSE ran against real PostgreSQL, Redis, Celery, and the outbox relay with signed mock payments and paid AI disabled. |
-| [M9 load and latency percentiles](development-checkpoint.md#m9-verification) | Two local runs each delivered 200/200 orders with 100 riders, 24 SSE streams reaching terminal state and EOF, no unexpected errors, and no violations in the scoped SQL audits. The timed run took 161.541 s including preflight. See the linked table for P50/P95/P99 and the distinction between client-observed and persisted offer latency. |
-| [M5 rider heartbeat benchmark](../README.md#rider-simulator) | Local 100-rider run: 1,200/1,200 successful first-attempt pings at 20 requests/s, p95 390.72 ms, with bounded client concurrency. The earlier initialization timeouts are documented alongside the result. |
-| [M9 recovery drills](development-checkpoint.md#m9-verification) | Observed approximately 60 s for relay lease recovery, 33 s for worker reconciliation, 3.4 s for Redis recovery, and 5.0 s for PostgreSQL recovery in separate isolated drills. |
+| Foundation, authentication, roles, catalog | Health/readiness, JWT customer/restaurant/rider/admin roles, scoped catalog and admin operations. Local regression, public read probes, and [Bruno manual acceptance](manual-acceptance-report.md). |
+| Order consistency | Idempotency keys, priced item snapshots, and guarded state transitions. External functional harness covered conflicting retries and concurrent replay. |
+| Payment | Timestamped raw-body HMAC, exact total verification, persistent event replay protection. External harness passed after injecting the challenge-issued verifier setting. No actual settlement/refunds. |
+| Dispatch, location, capacity | Paid `READY` transaction creates a job and outbox event; leased publication and reconciliation recover stalled work. Fresh GEO candidates, 30-second offers, concurrency-safe capacity/assignment. The external harness covered natural expiry, reassignment, duplicate acceptance and cross-order capacity/release. |
+| Tracking | Owner-only SSE, location freshness, distance-based ETA and terminal EOF. External functional harness covered fulfillment and stream behavior. |
+| AI support | Fact-grounded tools and deterministic fallback. External fallback checks passed; a separate one-case public Gemini smoke passed per developer evidence. |
 
-These are local observations, not production capacity or availability guarantees, sustained-load targets, or official evaluator results. The [evaluation compliance matrix](evaluation-compliance.md) maps implementation and evidence against the [reconstructed specification](challenge-specification.md), not the missing original brief.
+See the [official problem statement](challenge-specification.md), [requirement traceability and scoring audit](evaluation-compliance.md#official-requirement-traceability), and [technical walkthrough](technical-walkthrough.md). The earlier [reconstructed specification](challenge-specification-reconstructed.md) is historical only.
 
-## Verified
+## Evaluator instructions
 
-- [x] Public repository URL, creation timestamp, and remote `master` revision confirmed; the tested revision is local and distinct from the public branch tip.
-- [x] Local M9 Docker regression, migration checks, black-box workflow, simulations, SQL audits, and isolated recovery drills recorded at `a6be9d5`.
-- [x] M10 endpoint reference checked against generated OpenAPI and the registered FastAPI documentation routes; architecture, walkthrough, and benchmark evidence linked.
-- [x] Single-VPS configuration passed local Caddy TLS and end-to-end SSE smoke; 367 Docker tests passed. The historical JWT dependency advisories were addressed by removing the affected packages; see the [dependency review](evaluation-compliance.md#dependency-risk-review).
+Follow the [public evaluator quick-start](../README.md#evaluator-quick-start) for actual request bodies, roles, signed webhook format and the complete order/dispatch/tracking flow. Provision synthetic actors only. Do not publish tokens or the challenge-issued webhook credential. The unauthenticated actor endpoint is intentionally enabled for judging and should be disabled afterward. Ordinary production keeps it off.
 
-## Pending or Blocked
+The external client invoked the repository harness as follows, with `PAYMENT_WEBHOOK_SECRET` supplied privately:
 
-- [ ] Obtain the original brief, unlock timestamp, authoritative good-to-have criteria, and final submission instructions. Verify timing and required/bonus coverage before claiming compliance.
-- [ ] Publish the intended submission revision with authorization, confirm the public branch tip, and record a hosted CI result. Local checks do not substitute for a hosted run.
-- [ ] Public HTTPS rollout, public smoke, and actual deployment URL are pending.
-- [ ] Obtain the official evaluator and challenge webhook secret via authorized channels, run the official evaluation, and record the result. The local harness and disposable secret do not establish official compatibility.
-- [ ] Obtain a separately authorized application key and explicit permission for paid calls, then run the live AI acceptance harness and record its results. Mocked provider and fallback checks are not live acceptance.
+```bash
+python -u scripts/eval_workflow.py \
+  --api-url https://tomato-live.sbvdev.tech \
+  --dispatch-timeout 120 \
+  --event-timeout 30
+```
+
+This is the recorded invocation, not a recommendation to rerun it on the current live-AI profile: it creates synthetic data and asserts `source: fallback` for supported questions. Reproduce it on a disposable, fallback-configured environment using the [local evaluation guide](../README.md#isolated-evaluation-m9). The public live Gemini smoke was a separate test; do not make additional live requests without authorization.
+
+## Release evidence
+
+| Check | Evidence and provenance |
+| --- | --- |
+| Public HTTPS (R5, read-only) | `/health`, `/ready`, `/docs` and `/openapi.json` independently returned HTTP `200` with normal TLS verification. Readiness reported PostgreSQL and Redis healthy; the schema has 25 paths and 27 operations. HTTP probes do not attest the image SHA, VM configuration, or firewall rules. |
+| Hosted CI (R5) | [GitHub Actions run 51983680398](https://github.com/Siva-Balan-V/tomato-live/actions/runs/51983680398) succeeded on the deployed SHA; the Docker build and dependencies/migrations/full test suite steps passed. This is independent of the external harness. |
+| Local regression and manual acceptance | [R2.5.8 local evidence](manual-acceptance-report.md): 384 passed, zero failed or skipped, on isolated PostgreSQL/Redis; Alembic head `a7f3d91c0b42` with no detected drift; 101 Bruno requests cover 27/27 operations. The developer confirmed 13 modules, 34 core checkpoints and 10 Negative Testing requests. |
+| Historical load and recovery | [M9 local benchmarks and drills](development-checkpoint.md#m9-verification): two local 200-order runs and isolated recovery checks. These were not tests of the cloud VM or evidence of 50,000 orders/day. |
+
+### R4.1 external functional acceptance
+
+The inspected `/tmp/tomato-external-evaluation.log` contains both harness success markers:
+
+```text
+PASS: order idempotency, signed mock payment, 30s worker expiry, duplicate acceptance, SSE, support
+PASS: concurrent cross-order capacity and release after delivery
+```
+
+The developer reported exit code `0`. The first attempt returned payment webhook HTTP `401`; the challenge-issued credential was set in the deployment environment, the API container was recreated, and the harness passed on retry. This was a configuration correction, not a code change. The log confirms the success markers, not the earlier failure or process exit code. This is external functional acceptance against public HTTPS, not an official evaluator run.
+
+### R4.2 live Gemini smoke
+
+The developer verified `SUPPORT_AI_ENABLED=true`, `SUPPORT_AI_PROVIDER=gemini`, `SUPPORT_AI_MODEL=gemini-3.1-flash-lite`, `SUPPORT_AI_GEMINI_MAX_REQUESTS_PER_MINUTE=12`, and `ENABLE_EVAL_ACTORS=true`; the API key was configured and the challenge webhook credential matched. No credential values are recorded.
+
+Reported public smoke: readiness, actor provisioning, restaurant discovery and menu discovery each returned `200`; checkout returned `201` for a synthetic `PLACED / PENDING` order totaling `12.50`; support returned `200` to “What is the current status of my order?” The answer was “Your order was placed and has not been accepted yet.” The response reported `source: llm_tool_calling`, `get_order_status`, and grounded status `PLACED`.
+
+All six **assertions in this one smoke** passed: correct order, nonempty answer, live tool-calling source, expected tool, tools/facts consistency, and grounded status. The developer reported `SUCCESS: LIVE GEMINI SMOKE TEST PASSED`, exit code `0`. This is not the six-case live AI suite or independent provider trace verification.
+
+## Known limitations
+
+- Single-host synthetic evaluator; no cloud load or HA claim. SSE sends current snapshots, not durable replay, and ETA is approximate.
+- Support is single-turn and limited to stored facts; provider availability and quota can trigger fallback. No full live suite or cost/quality guarantee.
+- GitHub confirms the repository is public and was created at `2026-12-21T07:41:23Z`. The supplied brief does not include the unlock timestamp or final submission procedure, so creation timing compliance remains pending. No official evaluator verdict or result for 100 riders and 300 orders in two minutes is recorded. See the [scoring audit](evaluation-compliance.md#official-scoring-checklist) for implementation discrepancies.
+
+## Submission checklist
+
+- [x] Public HTTPS evaluator, Swagger and OpenAPI accessible; deployed application SHA recorded separately.
+- [x] External functional harness passed; separate public live Gemini smoke reported passed.
+- [x] Local regression, migration evidence, Bruno coverage and hosted CI recorded.
+- [x] Document synthetic-only actor provisioning and post-judging shutdown of the public actor route.
+- [x] Record the organizer-supplied brief and verify public repository visibility.
+- [ ] Confirm the authoritative unlock timestamp, final submission fields and evaluator access. Official M7 names location and delay questions; the separate six-case internal AI suite is not explicitly required by the supplied brief.
+- [ ] Publish the docs-only R5 revision when authorized and confirm its hosted CI. Do not redeploy solely to publish documentation.
+- [ ] Obtain and record an official evaluator verdict if required; submit through the official channel.

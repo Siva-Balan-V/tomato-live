@@ -5,7 +5,7 @@ This native collection is for **sequential manual testing on the isolated Local 
 ## Open the collection
 
 1. In Bruno Desktop choose **Open Collection** (or **File > Open Collection**, depending on the version).
-2. Select `/home/sivabalan-v/Projects/tomato-live/bruno`, the folder containing `bruno.json`. Do not import the OpenAPI JSON as a second collection.
+2. Select the repository's `bruno/` folder, which contains `bruno.json`. Do not import the OpenAPI JSON as a second collection.
 3. Pick **Local Evaluation** in the environment selector. Keep **Safe Mode** if available. In `01 - Infrastructure`, open **Health** and click **Send**; repeat with **Readiness**. The response and Tests tabs should show `200` and passing assertions.
 4. In the selected environment's editor, set the **secret-marked** `paymentWebhookSecret` to the existing local mock `PAYMENT_WEBHOOK_SECRET` privately. Leave `adminEmail` and `adminPassword` empty unless testing admin endpoints. Never put literal secrets in `.bru` files or export the environment with secret values. Bruno does not need a Gemini key.
 
@@ -13,8 +13,8 @@ This native collection is for **sequential manual testing on the isolated Local 
 | --- | --- | --- |
 | Local Development | `http://127.0.0.1:8000` | Default port in `docker-compose.yml`; eval actors are not enabled by default. |
 | Local Evaluation | `http://127.0.0.1:18090` | Isolated end-to-end walkthrough and synthetic actors. |
-| Cloud Evaluation | `https://cloud-evaluation.invalid` | Non-resolving placeholder. Replace only once an isolated evaluator URL is approved. |
-| Production | `https://tomato-live.sbvdev.tech` | Proposed, not deployed. Do not send synthetic or destructive requests here. |
+| Cloud Evaluation | `https://cloud-evaluation.invalid` | Non-resolving placeholder in the collection; unchanged by R5. |
+| Production | `https://tomato-live.sbvdev.tech` | Historical environment name; this origin now serves the dedicated public synthetic evaluator. Use the [public quick-start](../README.md#evaluator-quick-start) for authorized judging, not this local suite. |
 
 Use an origin without `/api` or a trailing slash. After switching origins, close and reopen the collection or clear runtime variables before sending requests so credentials captured for one stack are not reused on another.
 

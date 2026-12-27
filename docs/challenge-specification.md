@@ -1,210 +1,66 @@
-# Tomato Live — Challenge Specification
+# Official Challenge Specification
 
-## 1. Purpose
+Source: problem statement supplied by the project owner from the organizing team. The transcription below preserves the requirements and scoring; the literal webhook credential is redacted because it authenticates callbacks on the live evaluator. Use the organizer-provided value in the private `PAYMENT_WEBHOOK_SECRET` setting. The [earlier reconstruction](challenge-specification-reconstructed.md) is historical and not authoritative. The supplied text does not state the unlock timestamp or final submission instructions.
 
-Tomato Live is a backend engineering challenge for building a production-oriented food-delivery platform as a modular monolith. The goal is to deliver correct, secure, testable domain behavior incrementally: first platform foundations, then identity and authorization, then restaurant/order workflows, and later payments, dispatch, tracking, and operational hardening.
+---
 
-This document is the reconstructed product/engineering specification aligned to the implemented repository state (M1–M3 complete). The original challenge brief was not present in the repository; requirements below reflect the current milestone scope and verified behavior.
+Your problem statement · Software Engineer (Backend) · Build
 
-## 2. Product Scope
+## Tomato Live: order dispatch and live tracking backend
 
-### In scope (M1–M3)
-- API service health and dependency readiness.
-- PostgreSQL-backed persistence with Alembic migrations.
-- User registration/login and JWT-based authentication.
-- Role-based authorization (`customer`, `restaurant`, `rider`, `admin`).
-- Admin-controlled restaurant provisioning and owner-scoped restaurant/menu management.
-- Customer order creation with server-side pricing and idempotency.
-- Order retrieval with strict ownership/visibility rules.
-- Order lifecycle state machine with audit history.
+### Overview
 
-### Out of scope (future milestones)
-- Real payment provider integration, webhooks, refunds, and settlement.
-- Rider assignment/dispatch, offer acceptance, ETA calculation, and live location tracking.
-- Customer/admin order listing/search APIs.
-- Notifications, chat/support workflows, promotions, surge pricing, taxes/tips/coupons.
-- Multi-restaurant carts, split payments, or partial fulfillment.
+Tomato does 50,000 orders a day in one city. When food is ready, the nearest free rider must be assigned within seconds. No order may go to two riders, no rider may take more than they can carry, and customers must see the rider move live with an ETA. Build the backend. A frontend is optional; the API is what we test.
 
-## 3. Domain Actors
+### Architecture expected
 
-| Actor | Description |
-|---|---|
-| Customer | Registers publicly, browses active restaurants/menus, places and views own orders, may cancel own `PLACED` order. |
-| Restaurant owner | Provisioned by admin, manages own restaurant/menu, accepts paid orders, marks accepted orders ready, may cancel `PLACED`/`ACCEPTED` orders. |
-| Rider | Authenticated role exists; no arbitrary order access or public status transitions until dispatch assignment is implemented (M4/M5). |
-| Admin | Bootstrapped explicitly via CLI, provisions restaurant accounts, can view/deactivate restaurants and view/cancel eligible orders; cannot bypass payment/state rules. |
+Order API, an async dispatch worker driven by a queue (never inside the HTTP request), rider location ingestion (pings every 5 seconds), and a realtime gateway (WebSocket or SSE) for tracking. One deployable with clear modules is fine.
 
-## 4. Milestones
+### Required contract
 
-### M1 — Platform Foundation (complete)
-**Requirements**
-- FastAPI application scaffold with modular package layout.
-- PostgreSQL and Redis configuration via environment variables.
-- SQLAlchemy session/engine setup and Alembic migration bootstrap.
-- `GET /health` liveness endpoint.
-- `GET /ready` dependency readiness endpoint (PostgreSQL + Redis).
-- Docker Compose for local infra and app services.
-- Baseline automated tests.
+`POST /api/orders` (with an `Idempotency-Key` header), `POST /api/orders/:id/status`, `POST /api/riders/:id/location`, `POST /api/riders/:id/offers/:offerId/accept`, `GET /api/orders/:id`, and `GET /api/orders/:id/track` (SSE) or a WebSocket channel documented in the README. OpenAPI docs at `/docs`.
 
-**Acceptance criteria**
-- App starts locally and in Docker.
-- Health/ready endpoints return expected status codes.
-- Alembic can upgrade to head on a clean database.
+Test hooks our automated tests use (keep them exactly):
 
-### M2 — Authentication & Authorization (complete)
-**Requirements**
-- `users` table with UUID PK, email uniqueness, password hash, role, active flag, timestamps.
-- Public customer registration (`POST /api/auth/register`) with password hashing.
-- Login (`POST /api/auth/login`) issuing JWT access token.
-- Authenticated profile endpoint (`GET /api/auth/me`).
-- DB-backed current-user resolution; inactive users denied.
-- Role-based authorization dependencies.
-- Unit and real PostgreSQL integration tests.
+- `POST /api/eval/actors` with `{"riders": n, "restaurants": n, "customers": n, "near": {"lat", "lng"}, "rider_capacity": 2}` returns `{"riders": [{"id", "token", "capacity"}], "restaurants": [{"id", "token"}], "customers": [{"id", "token"}]}`. Enable it with an env flag on your deployment.
+- `GET /api/riders/:id/offers` returns `{"offers": [{"offer_id", "order_id"}]}` for that rider.
+- Payment webhook at `POST /api/payments/webhook`, body `{"id", "type": "payment.succeeded", "data": {"order_id", "amount"}}`, header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. Set the webhook secret on your deployment to `[REDACTED: organizer-provided webhook credential]` so our tests can sign events.
+- Order JSON includes `id`, `status` and `total`.
+- Your GitHub repo must be public, created after the brief unlocks.
 
-**Acceptance criteria**
-- Duplicate registration returns conflict.
-- Invalid credentials return unauthorized.
-- Missing/invalid/expired token returns unauthorized.
-- Role checks use current DB role, not only token claims.
-- Public registration cannot create privileged roles.
+### Core requirements
 
-### M3 — Restaurants, Menus, Orders (complete)
-**Requirements**
-- Restaurant/menu domain with owner ownership and admin-controlled provisioning.
-- Admin bootstrap CLI (no startup auto-admin, no hardcoded credentials).
-- Restaurant/menu CRUD/read APIs with strict authorization and bounded pagination.
-- Order domain: order, order items, status history, idempotency key records.
-- Idempotent order creation (`POST /api/orders`) requiring `Idempotency-Key`.
-- Order retrieval (`GET /api/orders/{order_id}`) with anti-enumeration behavior.
-- Order status transition API (`POST /api/orders/{order_id}/status`) with centralized state machine.
-- Atomic transactions, row locking, and concurrency-safe behavior.
-- Alembic migration for M3 schema.
-- Unit, integration, migration, concurrency, and query-budget tests.
+**Mandatory**
 
-**Acceptance criteria**
-- Same idempotency key + same payload replays same order response.
-- Same idempotency key + different payload returns conflict and does not mutate original order.
-- Concurrent identical order requests create exactly one order.
-- Invalid/stale/unauthorized state transitions are rejected with correct HTTP semantics.
-- Paid cancellation preserves `payment_status=SUCCEEDED`.
-- Rider public transitions are blocked until assignment model exists.
-- Full test suite passes; Docker/API smoke flow passes.
+- M1 Auth and roles: customer, restaurant, rider, admin (JWT), input validation, one consistent error format.
+- M2 Order state machine: only legal transitions (PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED, with cancellation rules). Idempotent order creation.
+- M3 Rider locations: high-frequency pings stored efficiently (Redis GEO, PostGIS or similar). Riders silent for 60 seconds go offline.
+- M4 Dispatch: when an order is READY, offer it to the nearest available rider in a radius. Accept within 30 seconds or it moves to the next rider. Safe under parallel dispatch: never two riders for one order, never more than capacity for one rider.
+- M5 Live tracking: customers subscribe to their order and get rider location and status in real time, with an ETA that updates.
+- M6 Payments: a mock provider sends a signed webhook. Verify the signature, process it idempotently, and only accept the order after payment succeeds.
+- M7 AI support: `POST /api/support/ask` answers "where is my order?" and "why is it late?" from real order data through tool calls, never inventing a status. Also classify delay reasons for ops.
 
-### M4 — Payments (planned)
-- Payment intent/confirmation model, verified provider webhook handling.
-- Payment status transitions (`PENDING` → `SUCCEEDED`/`FAILED`) with auditability.
-- Refund workflow for eligible paid cancellations.
-- Transactional outbox for payment side effects.
+**Good to have**
 
-### M5 — Dispatch & Delivery (planned)
-- Rider availability, assignment/offers, acceptance.
-- Assigned-rider-only pickup/delivery transitions.
-- Dispatch idempotency and conflict handling.
+- G1 Integration tests for dispatch races.
+- G2 A simulator script that creates 200 orders and 100 moving riders.
 
-### M6 — Tracking & Operations (planned)
-- Rider location pings, ETA, order timeline projections.
-- Observability, rate limits, operational dashboards, load testing.
+### Bonus
 
-## 5. Functional Requirements (M3 Detail)
+Batching 2 orders on one route to one rider. Surge-aware assignment. Rate limiting.
 
-### 5.1 Restaurant provisioning
-- Only admins can provision restaurants.
-- Provisioning creates/validates owner account with role `restaurant` and creates restaurant profile atomically.
-- Owner may own at most one restaurant.
-- Public restaurant response must not expose owner credentials or sensitive internal fields.
+### Evaluation checklist
 
-### 5.2 Restaurant/menu management
-- Public/authenticated users can list active restaurants and active/available menu items.
-- Owners/admins can view their inactive/unavailable resources as permitted.
-- Owners can update only their own restaurant/menu.
-- Only admins may set restaurant `is_active`.
-- Prices must be positive; coordinates must be valid latitude/longitude.
+| Area | What we look for | Points |
+| --- | --- | ---: |
+| API design and auth | Roles, validation, errors, docs | 10 |
+| State machine and idempotency | Illegal transitions rejected, no duplicate orders | 15 |
+| Location store | Efficient writes, nearest-rider queries, offline detection | 10 |
+| Dispatch under concurrency | Our simulator: 100 riders, 300 orders in 2 minutes, zero double assignment | 20 |
+| Realtime tracking and ETA | Events arrive, ETA sensible | 15 |
+| Payment webhook | Forged and replayed webhooks rejected | 10 |
+| AI support | Grounded answers, no invented status | 10 |
+| Engineering | Tests, deployment, docs | 10 |
+| Bonus | Any bonus feature, working live | +30 |
 
-### 5.3 Order creation
-- Only active customers can create orders.
-- Request requires `Idempotency-Key` header.
-- Server validates restaurant is active/open, menu items exist, belong to restaurant, and are active/available.
-- Quantities: 1–20 per line; 1–50 lines per order.
-- Duplicate menu-item IDs are normalized into one line with summed quantity; combined quantity > 20 is rejected.
-- Server computes subtotal/total using Decimal arithmetic; client cannot submit prices/totals/status/payment fields.
-- Order is created as `PLACED` with `payment_status=PENDING` and initial status-history row.
-
-### 5.4 Order retrieval
-- Customer can read own orders.
-- Restaurant owner can read orders for own restaurant.
-- Admin can read all orders.
-- Rider cannot read arbitrary orders until dispatch assignment exists.
-- Unauthorized reads return `404` to avoid order ID enumeration.
-
-### 5.5 Order status transitions
-Allowed transitions:
-- `PLACED -> ACCEPTED` (owning restaurant only, requires `payment_status=SUCCEEDED`)
-- `PLACED -> CANCELLED` (customer owner / restaurant owner / admin, reason required)
-- `ACCEPTED -> READY` (owning restaurant only)
-- `ACCEPTED -> CANCELLED` (restaurant owner / admin, reason required)
-- `READY -> PICKED_UP` (assigned rider only; blocked in M3 public API)
-- `PICKED_UP -> DELIVERED` (assigned rider only; blocked in M3 public API)
-
-Rules:
-- Terminal states: `DELIVERED`, `CANCELLED`.
-- Repeated same-state transition returns conflict and creates no history row.
-- Invalid/stale transition returns conflict.
-- Unauthorized mutation returns forbidden.
-- Cancellation does not change a successful payment to refunded.
-
-## 6. Non-Functional Requirements
-
-### Security
-- Passwords hashed with bcrypt; never logged or returned.
-- JWT secret from environment; no hardcoded secrets.
-- Strict request schemas (`extra=forbid`) for state-changing endpoints.
-- Least-privilege authorization and anti-enumeration for order reads.
-
-### Data integrity
-- PostgreSQL is source of truth for order/payment state.
-- Foreign keys use `RESTRICT` for historical integrity.
-- Check constraints enforce coordinate ranges, positive prices/quantities, and total consistency.
-- Enum/status values are constrained at DB and application layers.
-
-### Consistency & concurrency
-- Order creation and status transitions run in DB transactions.
-- Row locks (`SELECT ... FOR UPDATE`) protect critical order/restaurant/menu rows.
-- Idempotency enforced by DB unique constraint + fingerprint.
-- No Python in-memory locks for correctness.
-
-### Performance (design target)
-- Design target: support growth toward 50,000 orders/day with safe headroom.
-- M3 evidence: indexed lookup paths, bounded list endpoints, no N+1 on order detail, short transactions.
-- No load-test claim is made in M3; production load simulation is future work.
-
-### Reliability / operability
-- Deterministic migration path (`alembic upgrade head`).
-- Dockerized local stack.
-- Real PostgreSQL integration tests for critical flows.
-
-## 7. API Error Semantics
-
-| Status | Meaning |
-|---|---:|
-| 200/201 | Successful read/create/update |
-| 401 | Missing/invalid/expired authentication |
-| 403 | Authenticated but not authorized for action |
-| 404 | Resource not found or intentionally hidden (order read anti-enumeration) |
-| 409 | Business conflict (duplicate/idempotency conflict/invalid state/closed restaurant/unavailable item) |
-| 422 | Request validation failure (schema, field constraints, missing/invalid idempotency header) |
-| 503 | Dependency not ready (`/ready`) |
-
-## 8. Acceptance & Verification
-
-Minimum verification for M3:
-- `pytest -q` passes.
-- `alembic heads` shows single head; `alembic check` reports no drift.
-- Docker stack healthy; `/health`, `/ready`, `/docs`, `/openapi.json` return 200.
-- Manual smoke: admin bootstrap → provision restaurant → create menu → create order → replay idempotent request → conflict on different payload → unauthorized/invalid transitions rejected.
-
-## 9. Risks and Open Questions
-
-- Payment confirmation is external to M3; accepting orders requires payment status to be set by trusted internal flow/tests until M4.
-- Rider assignment model is required before exposing pickup/delivery transitions.
-- Money is serialized as JSON numbers for API ergonomics; clients handling currency should use decimal-safe parsing.
-- No rate limiting/auth throttling yet; required before production exposure.
+Walkthrough will ask about: how you prevent double assignment, what happens when a rider accepts after the timeout, and how location writes scale.

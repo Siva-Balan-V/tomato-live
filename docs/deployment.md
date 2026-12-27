@@ -1,6 +1,6 @@
 # Single-VPS deployment runbook
 
-This stack was verified locally through Caddy using its internal CA. No public VPS, DNS, public certificate or public URL has been verified. Follow the [submission gates](submission.md) before release.
+The [public synthetic evaluator](https://tomato-live.sbvdev.tech) serves trusted HTTPS through Caddy. The developer reports a GCE `e2-standard-2` VM in `asia-south1-a` (Mumbai), Ubuntu 24.04 LTS, a 50 GB balanced persistent disk and a static IPv4 address, with no public PostgreSQL or Redis bindings. See [submission evidence](submission.md#release-evidence) for the deployed revision, external checks and their limits. The commands below are for authorized setup or maintenance, not instructions to change the running evaluation deployment.
 
 ## Host and configuration
 
@@ -24,7 +24,7 @@ dc=(docker compose -p tomato-production --env-file /etc/tomato-live/production.e
 "${dc[@]}" exec -T api alembic check
 ```
 
-After public rollout is authorized, verify from a separate machine with normal certificate validation. `BASE_URL` must be the actual HTTPS origin. On the isolated evaluator deployment, run the black-box workflow with its webhook secret supplied via environment. It creates synthetic data; never run it on an ordinary production database. Paid AI goes through the separately approved harness, not this workflow.
+For authorized verification, use a separate machine and normal certificate validation. `BASE_URL` must be the actual HTTPS origin. The black-box workflow creates synthetic data and requires provider-disabled support fallback and the matching webhook credential supplied via environment. Use it only on an isolated, fallback-configured evaluator. Do not rerun it against the current live-Gemini profile or toggle that profile just to repeat the historical run. The [recorded external command and results](submission.md#evaluator-instructions) are separate from the live smoke.
 
 ```bash
 (

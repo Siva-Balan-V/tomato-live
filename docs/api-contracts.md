@@ -1,14 +1,14 @@
-# Tomato Live — API Contracts (through M7)
+# Tomato Live — API Contracts
 
 ## 1. Conventions
 
-- Base URL (local): `http://localhost:8000`
+- Bases: [public synthetic evaluator](https://tomato-live.sbvdev.tech), local development `http://localhost:8000`, loopback evaluator `http://127.0.0.1:18090`.
 - Content type: `application/json` unless noted.
 - Authentication: `Authorization: Bearer <JWT>` for protected endpoints.
 - Timestamps: ISO-8601 UTC (`datetime`).
 - IDs: UUID strings.
 - Money: JSON numbers with two-decimal precision (USD). Decimal-safe client parsing recommended.
-- Coordinates: JSON numbers; latitude `[-90, 90]`, longitude `[-180, 180]`.
+- Geographic coordinates: JSON numbers; latitude `[-90, 90]`, longitude `[-180, 180]`. Rider location and actor seeding use the narrower Redis GEO latitude range described below.
 - Error shape (application/domain errors):
 
 ```json
@@ -132,7 +132,7 @@ Non-admins always receive active restaurants only; `include_inactive=true` by no
 {"items": [/* MenuItemPublic */], "total": 1, "limit": 50, "offset": 0}
 ```
 
-Customers see active+available items only. Owner/admin may see unavailable/inactive items.
+Customers see active and available items only. Owner/admin can also see unavailable active items; inactive items are excluded from menu lists for every role.
 
 ### PATCH `/api/restaurants/{restaurant_id}`
 **Auth:** owning restaurant owner or admin.
@@ -228,9 +228,9 @@ Rules:
   "restaurant_id": "uuid",
   "status": "PLACED",
   "payment_status": "PENDING",
-  "subtotal": 23.5,
+  "subtotal": 25.0,
   "delivery_fee": 2.5,
-  "total": 26.0,
+  "total": 27.5,
   "currency": "USD",
   "delivery_address": "221B Baker Street",
   "delivery_latitude": 11.0168,
@@ -299,7 +299,7 @@ Rules:
 
 **Response `200`:** updated `OrderResponse` including appended `status_history`.
 
-**Errors:** `401`, `403` unauthorized actor (including a rider without the required assignment), `404` missing order for non-rider callers, `409` invalid/stale transition, payment not confirmed, or missing cancellation reason, `422` validation. Rider callers also receive `403` for a missing order.
+**Errors:** `401`, `403` unauthorized actor (including a rider without the required assignment), `404` missing order for non-rider callers, `409` invalid/stale transition or payment not confirmed, `422` validation (including missing or blank cancellation reason). Rider callers also receive `403` for a missing order.
 
 ## 6. State Machine Contract
 
@@ -366,7 +366,7 @@ Response `200`:
 ```
 Rules:
 - only the authenticated rider who owns `rider_id` may update it; admin/customer/restaurant/other rider get `403`.
-- coordinates validated: lat `[-90,90]`, lng `[-180,180]`, finite numeric.
+- coordinates validated for Redis GEO: latitude `[-85.05112878, 85.05112878]`, longitude `[-180, 180]`, finite JSON numbers.
 - Redis is source of truth for latest known location/freshness; no PostgreSQL write on location ping.
 - writes are atomic (GEO + last_seen ZSET + rider location hash) via Redis Lua; server timestamp is authoritative.
 - out-of-order/older timestamp updates do not overwrite newer stored location.

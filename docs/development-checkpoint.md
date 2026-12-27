@@ -1,5 +1,17 @@
 # Development checkpoint
 
+## R5 release status
+
+| Milestone | Status and evidence |
+| --- | --- |
+| M1–M10 | Development complete. The sections below preserve the verification and constraints recorded at each milestone. |
+| R1–R3 | Completed per developer release status: release preparation, local acceptance and public rollout. [Local acceptance](manual-acceptance-report.md) recorded 384 passing tests, zero failed or skipped, and 27/27 OpenAPI operation coverage in Bruno. |
+| R4.1 | External functional acceptance passed. The inspected log contains both harness PASS markers; the developer reported exit code `0`. An initial payment webhook `401` was resolved by installing the challenge-issued environment value and recreating the API container. The retest passed without any application code change. |
+| R4.2 | The developer reported the external Gemini smoke passed six assertions in one case (exit code `0`): `llm_tool_calling`, `get_order_status`, grounded `PLACED`. No claim of full six-case evaluation or independent provider trace verification. |
+| R5 | Documentation and submission preparation. Public read-only endpoint probes returned `200`; [hosted CI](https://github.com/Siva-Balan-V/tomato-live/actions/runs/51983680398) succeeded on the deployed commit `278d00e8e10b6c968064dfacbb486807caad4994`. R5 does not change the deployment. |
+
+See [release evidence](submission.md#release-evidence) and the [submission checklist](submission.md#submission-checklist). The R5 addendum records the [official brief](challenge-specification.md), [traceability and scoring audit](evaluation-compliance.md), and [technical walkthrough](technical-walkthrough.md). The official evaluator result and unlock timestamp remain unverified. The rest of this file is historical; earlier branch tips and pending gates describe the status at the time, not current rollout status.
+
 ## M10 audit
 
 - Local baseline `a6be9d558763775e6f3db85a3e490cb8f29d8599`: 357 passed, zero failed or skipped. Public GitHub repository: `https://github.com/Siva-Balan-V/tomato-live`, created `2026-12-21T07:41:23Z`; default branch `master` still points to `2efdb421487bb9b7b3e089aa7ae487061a998340`. No hosted Actions runs found.

@@ -410,7 +410,7 @@ Delay assessment compares elapsed time in the current stage with a configurable 
 
 Tune `SUPPORT_{PAYMENT,ACCEPTANCE,PREPARATION,DISPATCH,PICKUP,DELIVERY}_DELAY_SECONDS`. Each assessment returns evidence codes, timestamps, the applicable threshold and elapsed time where known, a certainty label where justified, and an operational check where useful. `NO_DELAY` means below the current stage threshold, not that delivery is on time. Missing or conflicting evidence, terminal orders, or insufficient tracking evidence for an overdue delivery can yield `UNKNOWN`. Offer expiry and a corroborated search without eligible riders are dispatch observations, not proof of the underlying cause. Classification does not use ETA as a promised deadline.
 
-Limits: Topic recognition is English and rule-based, and the endpoint is read-only and single-turn. PostgreSQL and Redis reads are not a cross-store transaction. Clock skew across services can make timestamp evidence inconsistent and yield `UNKNOWN`. No live provider evaluation or production load testing has been performed.
+Limits: Topic recognition is English and rule-based, and the endpoint is read-only and single-turn. PostgreSQL and Redis reads are not a cross-store transaction. Clock skew across services can make timestamp evidence inconsistent and yield `UNKNOWN`. A [one-case public Gemini smoke](submission.md#r42-live-gemini-smoke) passed per developer evidence; no full six-case live suite or production load test is claimed.
 
 ### 8.5 Evaluation and retention (M9)
 
